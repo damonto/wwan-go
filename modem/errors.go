@@ -8,7 +8,7 @@ import (
 
 var (
 	ErrNotSupported    = contract.ErrNotSupported
-	ErrClosed          = errors.New("modem is closed")
+	ErrClosed          = contract.ErrClosed
 	ErrProtocolUnknown = errors.New("modem control port protocol is unknown")
 	ErrPortChanged     = errors.New("modem control port changed since discovery")
 )

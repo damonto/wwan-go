@@ -141,6 +141,13 @@ func main() {
 }
 ```
 
+For an opened MBIM modem, use `Modem.OpenMBIMIMSPDN` to create a caller-owned
+IMS data session. Internet bearers and IMS sessions allocate IDs through the
+same backend. An unspecified IMS ID selects an available nonzero ID for its
+Linux VLAN. The first Internet connection can reclaim active Internet contexts
+among the IDs it can use. The backend skips reserved IDs and former IMS IDs.
+Closing the modem also closes its managed IMS sessions.
+
 ## APDU Readers
 
 AT and CCID expose the same APDU-style shape:

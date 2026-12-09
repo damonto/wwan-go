@@ -1010,20 +1010,24 @@ func TestIPConfigurationInfoUnmarshalBinary(t *testing.T) {
 
 func TestClientOpenIMSPDN(t *testing.T) {
 	tests := []struct {
-		name          string
-		mbimExVersion uint16
-		packetState   PacketServiceState
-		wantAttachSet bool
+		name           string
+		mbimExVersion  uint16
+		packetState    PacketServiceState
+		wantAttachSet  bool
+		cancelActivate bool
 	}{
 		{name: "mbim ex 3 already attached", mbimExVersion: mbimExVersion30, packetState: PacketServiceStateAttached},
 		{name: "mbim ex 3 detached attaches first", mbimExVersion: mbimExVersion30, packetState: PacketServiceStateDetached, wantAttachSet: true},
 		{name: "mbim ex 4 already attached", mbimExVersion: mbimExVersion40, packetState: PacketServiceStateAttached},
+		{name: "canceled activation rolls back", mbimExVersion: mbimExVersion30, packetState: PacketServiceStateAttached, cancelActivate: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			client, server := net.Pipe()
 			t.Cleanup(func() { _ = client.Close() })
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
 
 			pcscfIPv6 := net.ParseIP("2001:db8::1").To16()
 			dnsIPv6 := net.ParseIP("2001:db8::53").To16()
@@ -1083,38 +1087,45 @@ func TestClientOpenIMSPDN(t *testing.T) {
 					errc <- err
 					return
 				}
-				pco := pcoPayloadWithOptionsForTest(
-					pcoOptionForTest{id: pcoOptionPCSCFIPv4, value: []byte{198, 51, 100, 10}},
-					pcoOptionForTest{id: pcoOptionPCSCFIPv6, value: pcscfIPv6},
-					pcoOptionForTest{id: pcoOptionDNSIPv4, value: []byte{8, 8, 8, 8}},
-					pcoOptionForTest{id: pcoOptionDNSIPv6, value: dnsIPv6},
-					pcoOptionForTest{id: pcoOptionIPv4MTU, value: []byte{0x05, 0xdc}},
-				)
-				connectInfo := connectInfoPayloadForVersionForTest(
-					tt.mbimExVersion,
-					1,
-					ActivationStateActivated,
-					ContextIPTypeIPv4v6,
-					ContextTypeIMS,
-					DefaultIMSPDNAPN,
-					nil,
-					TLVs{{Type: TLVTypePCO, Data: pco}},
-				)
-				if _, err := server.Write(mbimCommandDone(transactionID, ServiceBasicConnect, CIDConnect, connectInfo)); err != nil {
-					errc <- err
-					return
-				}
-				transactionID++
+				if tt.cancelActivate {
+					// The activation reached the modem. The caller loses its
+					// response and must send deactivation with a fresh context.
+					cancel()
+					transactionID++
+				} else {
+					pco := pcoPayloadWithOptionsForTest(
+						pcoOptionForTest{id: pcoOptionPCSCFIPv4, value: []byte{198, 51, 100, 10}},
+						pcoOptionForTest{id: pcoOptionPCSCFIPv6, value: pcscfIPv6},
+						pcoOptionForTest{id: pcoOptionDNSIPv4, value: []byte{8, 8, 8, 8}},
+						pcoOptionForTest{id: pcoOptionDNSIPv6, value: dnsIPv6},
+						pcoOptionForTest{id: pcoOptionIPv4MTU, value: []byte{0x05, 0xdc}},
+					)
+					connectInfo := connectInfoPayloadForVersionForTest(
+						tt.mbimExVersion,
+						1,
+						ActivationStateActivated,
+						ContextIPTypeIPv4v6,
+						ContextTypeIMS,
+						DefaultIMSPDNAPN,
+						nil,
+						TLVs{{Type: TLVTypePCO, Data: pco}},
+					)
+					if _, err := server.Write(mbimCommandDone(transactionID, ServiceBasicConnect, CIDConnect, connectInfo)); err != nil {
+						errc <- err
+						return
+					}
+					transactionID++
 
-				if err := expectMBIMCommandWithService(server, transactionID, ServiceBasicConnect, CIDIPConfiguration, CommandTypeQuery, ipConfigurationQueryDataForTest(1)); err != nil {
-					errc <- err
-					return
+					if err := expectMBIMCommandWithService(server, transactionID, ServiceBasicConnect, CIDIPConfiguration, CommandTypeQuery, ipConfigurationQueryDataForTest(1)); err != nil {
+						errc <- err
+						return
+					}
+					if _, err := server.Write(mbimCommandDone(transactionID, ServiceBasicConnect, CIDIPConfiguration, ipConfigurationPayloadForTest(1, net.IPv4(10, 0, 0, 2), 24, localIPv6, 64))); err != nil {
+						errc <- err
+						return
+					}
+					transactionID++
 				}
-				if _, err := server.Write(mbimCommandDone(transactionID, ServiceBasicConnect, CIDIPConfiguration, ipConfigurationPayloadForTest(1, net.IPv4(10, 0, 0, 2), 24, localIPv6, 64))); err != nil {
-					errc <- err
-					return
-				}
-				transactionID++
 
 				wantDeactivate := connectSetDataForVersionForTest(tt.mbimExVersion, 1, ActivationCommandDeactivate, "", ContextIPTypeIPv4v6, ContextTypeIMS)
 				if err := expectMBIMCommandWithService(server, transactionID, ServiceBasicConnect, CIDConnect, CommandTypeSet, wantDeactivate); err != nil {
@@ -1138,10 +1149,16 @@ func TestClientOpenIMSPDN(t *testing.T) {
 			}()
 
 			mbimClient := &Client{conn: client, mbimExVersion: tt.mbimExVersion}
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-
 			session, err := mbimClient.OpenIMSPDN(ctx, IMSPDNConfig{})
+			if tt.cancelActivate {
+				if session != nil || !errors.Is(err, context.Canceled) {
+					t.Fatalf("OpenIMSPDN() = (%v, %v), want cancellation", session, err)
+				}
+				if err := <-errc; err != nil {
+					t.Fatalf("device peer exchange error = %v", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("OpenIMSPDN() error = %v", err)
 			}

@@ -82,21 +82,24 @@ func (c *Client) OpenIMSPDN(ctx context.Context, cfg IMSPDNConfig) (*IMSPDNSessi
 	session := &IMSPDNSession{
 		client:    c,
 		sessionID: cfg.SessionID,
+		info:      IMSPDNInfo{IPType: cfg.IPType},
 		timeout:   cfg.RequestTimeout,
 	}
 	connect, err := session.activate(ctx, cfg)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, errors.Join(err, session.Close())
+		}
 		return nil, err
 	}
 	if connect.ActivationState != ActivationStateActivated {
-		_ = session.Close() // Cleanup cannot change the activation-state error.
-		return nil, fmt.Errorf("opening MBIM IMS PDN: activation state %d, want %d", connect.ActivationState, ActivationStateActivated)
+		err := fmt.Errorf("opening MBIM IMS PDN: activation state %d, want %d", connect.ActivationState, ActivationStateActivated)
+		return nil, errors.Join(err, session.Close())
 	}
 
 	ipConfig, err := c.IPConfiguration(ctx, cfg.SessionID)
 	if err != nil {
-		_ = session.Close() // Cleanup cannot change the IP-configuration error.
-		return nil, fmt.Errorf("opening MBIM IMS PDN: %w", err)
+		return nil, errors.Join(fmt.Errorf("reading MBIM IMS IP configuration: %w", err), session.Close())
 	}
 
 	session.info = IMSPDNInfo{
@@ -136,8 +139,8 @@ func (s *IMSPDNSession) Close() error {
 			return
 		}
 		timeout := s.timeout
-		if timeout <= 0 {
-			timeout = mbimConnectSetResponseTimeout
+		if timeout <= 0 || timeout > defaultCloseTimeout {
+			timeout = defaultCloseTimeout
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()

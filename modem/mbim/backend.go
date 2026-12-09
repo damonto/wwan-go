@@ -15,11 +15,19 @@ import (
 )
 
 type Backend struct {
-	client              *mbimproto.Client
-	device              string
-	mu                  sync.Mutex
-	slots               map[uint32]struct{}
-	sessionsPrepared    bool
+	client *mbimproto.Client
+	device string
+
+	sessionCtx               context.Context
+	cancelSessions           context.CancelFunc
+	sessionMu                sync.Mutex
+	slots                    map[uint32]sessionSlot
+	internetSessionsPrepared bool
+	imsSessions              map[uint32]*IMSPDNSession
+	imsOpenWG                sync.WaitGroup
+	closeOnce                sync.Once
+	closeErr                 error
+
 	notificationMu      sync.Mutex
 	notificationEntries []mbimproto.DeviceServiceSubscribeEntry
 	metadataMu          sync.Mutex
@@ -45,10 +53,34 @@ type simPINReader interface {
 const unknownPINAttempts = 0x00ffffff
 
 func New(client *mbimproto.Client, device string) *Backend {
-	return &Backend{client: client, device: device}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Backend{client: client, device: device, sessionCtx: ctx, cancelSessions: cancel}
 }
 
-func (b *Backend) Close() error { return b.client.Close() }
+func (b *Backend) Close() error {
+	b.closeOnce.Do(func() {
+		b.cancelSessions()
+		b.sessionMu.Lock()
+		sessions := b.imsSessions
+		b.imsSessions = nil
+		b.sessionMu.Unlock()
+		b.imsOpenWG.Wait()
+		for _, session := range sessions {
+			b.closeErr = errors.Join(b.closeErr, session.Close())
+		}
+		b.closeErr = errors.Join(b.closeErr, b.client.Close())
+	})
+	return b.closeErr
+}
+
+func (b *Backend) sessionContext(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(b.sessionCtx, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
 
 func (b *Backend) Info(ctx context.Context) (Info, error) {
 	caps, err := b.client.DeviceCaps(ctx)

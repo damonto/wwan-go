@@ -8,6 +8,9 @@ import (
 // ErrNotSupported reports an operation unavailable in the selected protocol.
 var ErrNotSupported = errors.New("operation is not supported")
 
+// ErrClosed reports an operation on a closed modem or backend.
+var ErrClosed = errors.New("modem is closed")
+
 // MessageDecodeError reports a malformed SMS without implying a transport
 // failure. Ref identifies a stored message; unknown storage means an unstored
 // message. PDU retains an owned copy of the modem payload for diagnosis; QMI

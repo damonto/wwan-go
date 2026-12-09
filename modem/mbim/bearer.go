@@ -45,7 +45,7 @@ func (b *Backend) ConnectPort(ctx context.Context, cfg ConnectConfig, _ Port) (s
 			cfg.IPFamily = profile.IPFamily
 		}
 	}
-	sessionID, err := b.reserveSession(ctx, cfg.SessionID)
+	sessionID, err := b.reserveInternetSession(ctx, b.client, cfg.SessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -67,19 +67,18 @@ func (b *Backend) ConnectPort(ctx context.Context, cfg ConnectConfig, _ Port) (s
 		ContextType:       mbimproto.ContextTypeInternet,
 	})
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			err = errors.Join(err, b.rollbackInternetSession(ctx, sessionID))
+		}
 		return nil, fmt.Errorf("connecting data session %d: %w", sessionID, err)
 	}
 	if connect.ActivationState != mbimproto.ActivationStateActivated {
-		return nil, fmt.Errorf("connecting data session %d: activation state is %d", sessionID, connect.ActivationState)
+		err := fmt.Errorf("connecting data session %d: activation state is %d", sessionID, connect.ActivationState)
+		return nil, errors.Join(err, b.rollbackInternetSession(ctx, sessionID))
 	}
 	ip, err := b.client.IPConfiguration(ctx, mbimproto.SessionID(sessionID))
 	if err != nil {
-		_, disconnectErr := b.client.SetConnect(ctx, mbimproto.ConnectConfig{
-			SessionID:         mbimproto.SessionID(sessionID),
-			ActivationCommand: mbimproto.ActivationCommandDeactivate,
-			ContextType:       mbimproto.ContextTypeInternet,
-		})
-		return nil, errors.Join(fmt.Errorf("reading session IP configuration: %w", err), disconnectErr)
+		return nil, errors.Join(fmt.Errorf("reading session IP configuration: %w", err), b.rollbackInternetSession(ctx, sessionID))
 	}
 	release = false
 	return &session{
@@ -108,97 +107,143 @@ func (b *Backend) profile(ctx context.Context, id int32) (Profile, error) {
 	return Profile{}, fmt.Errorf("connecting data session: profile %d not found", id)
 }
 
-func (b *Backend) reserveSession(ctx context.Context, requested *uint32) (uint32, error) {
-	caps, err := b.client.DeviceCaps(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("allocating session: %w", err)
-	}
-	maximum := caps.MaxSessions
-	if maximum == 0 {
-		maximum = 1
-	}
-	if err := b.prepareSessions(ctx, maximum); err != nil {
-		return 0, err
-	}
-	return b.reserveSessionID(maximum, requested)
+func (b *Backend) rollbackInternetSession(ctx context.Context, id uint32) error {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+	defer cancel()
+	return disconnectInternetSession(cleanupCtx, b.client, id)
 }
 
 type sessionControl interface {
+	DeviceCaps(context.Context) (mbimproto.DeviceCapsInfo, error)
 	QueryConnect(context.Context, mbimproto.SessionID) (mbimproto.ConnectInfo, error)
 	SetConnect(context.Context, mbimproto.ConnectConfig) (mbimproto.ConnectInfo, error)
 }
 
-func (b *Backend) prepareSessions(ctx context.Context, maximum uint32) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.sessionsPrepared {
-		return nil
-	}
-	if err := cleanupStaleSessions(ctx, b.client, maximum); err != nil {
-		return fmt.Errorf("preparing data sessions: %w", err)
-	}
-	b.sessionsPrepared = true
-	return nil
+func (b *Backend) reserveInternetSession(ctx context.Context, client sessionControl, requested *uint32) (uint32, error) {
+	ctx, stop := b.sessionContext(ctx)
+	defer stop()
+
+	b.sessionMu.Lock()
+	defer b.sessionMu.Unlock()
+	return b.reserveSessionLocked(ctx, client, requested, false)
 }
 
-func cleanupStaleSessions(ctx context.Context, client sessionControl, maximum uint32) error {
-	for sessionID := range maximum {
-		info, err := client.QueryConnect(ctx, mbimproto.SessionID(sessionID))
-		if errors.Is(err, mbimproto.StatusContextNotActivated) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("querying session %d before first connection: %w", sessionID, err)
-		}
-		if info.ActivationState == mbimproto.ActivationStateUnknown ||
-			info.ActivationState == mbimproto.ActivationStateDeactivated {
-			continue
-		}
-		_, err = client.SetConnect(ctx, mbimproto.ConnectConfig{
-			SessionID:         mbimproto.SessionID(sessionID),
-			ActivationCommand: mbimproto.ActivationCommandDeactivate,
-			ContextType:       mbimproto.ContextTypeInternet,
-		})
-		if errors.Is(err, mbimproto.StatusContextNotActivated) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("disconnecting stale session %d: %w", sessionID, err)
-		}
-	}
-	return nil
-}
+type sessionSlot uint8
 
-func (b *Backend) reserveSessionID(maximum uint32, requested *uint32) (uint32, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.slots == nil {
-		b.slots = make(map[uint32]struct{})
+const (
+	sessionReserved sessionSlot = iota + 1
+	// A former IMS slot still needs a modem query before reuse. Keep it
+	// outside Internet recovery even if a modem reports it as Internet.
+	sessionFormerIMS
+)
+
+// reserveSessionLocked selects and reserves an ID before activation.
+func (b *Backend) reserveSessionLocked(ctx context.Context, client sessionControl, requested *uint32, ims bool) (uint32, error) {
+	if b.sessionCtx.Err() != nil {
+		return 0, contract.ErrClosed
 	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	var minimum uint32
+	if ims {
+		minimum = 1 // IMS must have its own nonzero session ID.
+	}
+	caps, err := client.DeviceCaps(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("allocating session: %w", err)
+	}
+	maximum := max(caps.MaxSessions, 1)
+	if requested != nil && (*requested < minimum || *requested >= maximum) {
+		return 0, fmt.Errorf("allocating session: ID %d is outside [%d, %d)", *requested, minimum, maximum)
+	}
+	if minimum >= maximum {
+		return 0, fmt.Errorf("allocating session: no supported ID at or above %d", minimum)
+	}
+
+	start, end := minimum, maximum
 	if requested != nil {
-		if *requested >= maximum {
-			return 0, fmt.Errorf("allocating session: ID %d exceeds maximum %d", *requested, maximum-1)
-		}
-		if _, exists := b.slots[*requested]; exists {
-			return 0, fmt.Errorf("allocating session: ID %d is already in use", *requested)
-		}
-		b.slots[*requested] = struct{}{}
-		return *requested, nil
+		start, end = *requested, *requested+1
 	}
-	for id := range maximum {
-		if _, exists := b.slots[id]; exists {
+	if !ims && !b.internetSessionsPrepared {
+		if err := cleanupStaleInternetSessions(ctx, client, start, end, b.slots); err != nil {
+			return 0, fmt.Errorf("preparing data sessions: %w", err)
+		}
+		b.internetSessionsPrepared = true
+	}
+
+	for id := start; id < end; id++ {
+		if b.slots[id] == sessionReserved {
 			continue
 		}
-		b.slots[id] = struct{}{}
+		info, err := querySession(ctx, client, id)
+		if err != nil {
+			return 0, fmt.Errorf("querying session %d before allocation: %w", id, err)
+		}
+		if sessionActive(info) {
+			continue
+		}
+		if b.slots == nil {
+			b.slots = make(map[uint32]sessionSlot)
+		}
+		b.slots[id] = sessionReserved
 		return id, nil
 	}
-	return 0, fmt.Errorf("allocating session: all %d session IDs are in use", maximum)
+	if requested != nil {
+		return 0, fmt.Errorf("allocating session: ID %d is already in use", *requested)
+	}
+	return 0, errors.New("allocating session: no free session IDs")
+}
+
+func cleanupStaleInternetSessions(ctx context.Context, client sessionControl, start, end uint32, slots map[uint32]sessionSlot) error {
+	for id := start; id < end; id++ {
+		if slots[id] != 0 {
+			continue
+		}
+		info, err := querySession(ctx, client, id)
+		if err != nil {
+			return fmt.Errorf("querying session %d before first connection: %w", id, err)
+		}
+		// An IMS or other PDN can belong to the modem or another client.
+		if info.ContextType != mbimproto.ContextTypeInternet || !sessionActive(info) {
+			continue
+		}
+		if err := disconnectInternetSession(ctx, client, id); err != nil {
+			return fmt.Errorf("cleaning stale Internet session: %w", err)
+		}
+	}
+	return nil
+}
+
+func disconnectInternetSession(ctx context.Context, client sessionControl, id uint32) error {
+	_, err := client.SetConnect(ctx, mbimproto.ConnectConfig{
+		SessionID:         mbimproto.SessionID(id),
+		ActivationCommand: mbimproto.ActivationCommandDeactivate,
+		ContextType:       mbimproto.ContextTypeInternet,
+	})
+	if err != nil && !errors.Is(err, mbimproto.StatusContextNotActivated) {
+		return fmt.Errorf("disconnecting Internet session %d: %w", id, err)
+	}
+	return nil
+}
+
+func querySession(ctx context.Context, client sessionControl, id uint32) (mbimproto.ConnectInfo, error) {
+	info, err := client.QueryConnect(ctx, mbimproto.SessionID(id))
+	if errors.Is(err, mbimproto.StatusContextNotActivated) {
+		return mbimproto.ConnectInfo{}, nil
+	}
+	return info, err
+}
+
+func sessionActive(info mbimproto.ConnectInfo) bool {
+	return info.ActivationState != mbimproto.ActivationStateUnknown &&
+		info.ActivationState != mbimproto.ActivationStateDeactivated
 }
 
 func (b *Backend) releaseSession(id uint32) {
-	b.mu.Lock()
+	b.sessionMu.Lock()
 	delete(b.slots, id)
-	b.mu.Unlock()
+	b.sessionMu.Unlock()
 }
 
 func (s *session) Info() BearerInfo {
@@ -253,13 +298,8 @@ func (s *session) Disconnect(ctx context.Context) error {
 	if s.closed {
 		return nil
 	}
-	_, err := s.backend.client.SetConnect(ctx, mbimproto.ConnectConfig{
-		SessionID:         mbimproto.SessionID(s.id),
-		ActivationCommand: mbimproto.ActivationCommandDeactivate,
-		ContextType:       mbimproto.ContextTypeInternet,
-	})
-	if err != nil {
-		return fmt.Errorf("disconnecting session %d: %w", s.id, err)
+	if err := disconnectInternetSession(ctx, s.backend.client, s.id); err != nil {
+		return err
 	}
 	s.closed = true
 	s.infoValue.Connected = false

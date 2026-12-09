@@ -673,19 +673,34 @@ func TestApplyLTEServingCell(t *testing.T) {
 
 type staleSessionClient struct {
 	states        map[uint32]mbimproto.ActivationState
+	contexts      map[uint32]mbimproto.ContextType
+	maximum       uint32
 	queryErrors   map[uint32]error
 	disconnectErr error
 	disconnected  []uint32
 }
 
+func (c *staleSessionClient) DeviceCaps(context.Context) (mbimproto.DeviceCapsInfo, error) {
+	return mbimproto.DeviceCapsInfo{MaxSessions: c.maximum}, nil
+}
+
 func (c *staleSessionClient) QueryConnect(_ context.Context, sessionID mbimproto.SessionID) (mbimproto.ConnectInfo, error) {
 	id := uint32(sessionID)
-	return mbimproto.ConnectInfo{ActivationState: c.states[id]}, c.queryErrors[id]
+	contextType := mbimproto.ContextTypeInternet
+	if value, ok := c.contexts[id]; ok {
+		contextType = value
+	}
+	return mbimproto.ConnectInfo{ActivationState: c.states[id], ContextType: contextType}, c.queryErrors[id]
 }
 
 func (c *staleSessionClient) SetConnect(_ context.Context, cfg mbimproto.ConnectConfig) (mbimproto.ConnectInfo, error) {
-	c.disconnected = append(c.disconnected, uint32(cfg.SessionID))
-	return mbimproto.ConnectInfo{}, c.disconnectErr
+	id := uint32(cfg.SessionID)
+	c.disconnected = append(c.disconnected, id)
+	if c.disconnectErr != nil {
+		return mbimproto.ConnectInfo{}, c.disconnectErr
+	}
+	delete(c.states, id)
+	return mbimproto.ConnectInfo{ActivationState: mbimproto.ActivationStateDeactivated}, nil
 }
 
 func TestNetworkConfig(t *testing.T) {
@@ -747,32 +762,43 @@ func TestAPNTypeMapping(t *testing.T) {
 }
 
 func TestSessionAllocation(t *testing.T) {
-	tests := []struct {
-		name string
-	}{
-		{name: "lowest free ID and requested collision"},
+	backend := New(nil, "/dev/test")
+	client := &staleSessionClient{maximum: 3}
+	first, err := backend.reserveInternetSession(t.Context(), client, nil)
+	if err != nil || first != 0 {
+		t.Fatalf("first reserve = (%d, %v), want (0, nil)", first, err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			backend := &Backend{}
-			first, err := backend.reserveSessionID(3, nil)
-			if err != nil || first != 0 {
-				t.Fatalf("first reserve = (%d, %v), want (0, nil)", first, err)
-			}
-			second, err := backend.reserveSessionID(3, nil)
-			if err != nil || second != 1 {
-				t.Fatalf("second reserve = (%d, %v), want (1, nil)", second, err)
-			}
-			requested := uint32(1)
-			if _, err := backend.reserveSessionID(3, &requested); err == nil {
-				t.Fatal("reserving used ID error = nil, want non-nil")
-			}
-			backend.releaseSession(first)
-			reused, err := backend.reserveSessionID(3, nil)
-			if err != nil || reused != 0 {
-				t.Fatalf("reused reserve = (%d, %v), want (0, nil)", reused, err)
-			}
-		})
+	second, err := backend.reserveInternetSession(t.Context(), client, nil)
+	if err != nil || second != 1 {
+		t.Fatalf("second reserve = (%d, %v), want (1, nil)", second, err)
+	}
+	requested := uint32(1)
+	if _, err := backend.reserveInternetSession(t.Context(), client, &requested); err == nil {
+		t.Fatal("reserving used ID error = nil, want non-nil")
+	}
+	backend.releaseSession(first)
+	reused, err := backend.reserveInternetSession(t.Context(), client, nil)
+	if err != nil || reused != 0 {
+		t.Fatalf("reused reserve = (%d, %v), want (0, nil)", reused, err)
+	}
+}
+
+func TestExplicitInternetIDLimitsFirstConnectionCleanup(t *testing.T) {
+	backend := New(nil, "/dev/test")
+	client := &staleSessionClient{
+		maximum: 3,
+		states: map[uint32]mbimproto.ActivationState{
+			0: mbimproto.ActivationStateActivated,
+			2: mbimproto.ActivationStateActivated,
+		},
+	}
+	requested := uint32(0)
+	id, err := backend.reserveInternetSession(t.Context(), client, &requested)
+	if err != nil || id != 0 {
+		t.Fatalf("reserve = (%d, %v), want (0, nil)", id, err)
+	}
+	if !reflect.DeepEqual(client.disconnected, []uint32{0}) {
+		t.Fatalf("disconnected sessions = %v, want only ID 0", client.disconnected)
 	}
 }
 
@@ -792,6 +818,21 @@ func TestCleanupStaleSessions(t *testing.T) {
 				3: mbimproto.ActivationStateDeactivating,
 			}},
 			wantDisconnected: []uint32{0, 2, 3},
+		},
+		{
+			name: "preserves IMS and other active contexts",
+			client: &staleSessionClient{
+				states: map[uint32]mbimproto.ActivationState{
+					0: mbimproto.ActivationStateActivated,
+					1: mbimproto.ActivationStateActivated,
+					2: mbimproto.ActivationStateActivating,
+				},
+				contexts: map[uint32]mbimproto.ContextType{
+					1: mbimproto.ContextTypeIMS,
+					2: mbimproto.ContextTypeNone,
+				},
+			},
+			wantDisconnected: []uint32{0},
 		},
 		{
 			name: "ignores context not activated",
@@ -821,9 +862,9 @@ func TestCleanupStaleSessions(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := cleanupStaleSessions(context.Background(), tt.client, 4)
+			err := cleanupStaleInternetSessions(t.Context(), tt.client, 0, 4, nil)
 			if (err != nil) != tt.wantErr {
-				t.Fatalf("cleanupStaleSessions() error = %v, wantErr %t", err, tt.wantErr)
+				t.Fatalf("cleanupStaleInternetSessions() error = %v, wantErr %t", err, tt.wantErr)
 			}
 			if !reflect.DeepEqual(tt.client.disconnected, tt.wantDisconnected) {
 				t.Fatalf("disconnected sessions = %v, want %v", tt.client.disconnected, tt.wantDisconnected)
