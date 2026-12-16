@@ -396,10 +396,6 @@ func (s *PDNSession) WatchStatus(ctx context.Context) (<-chan WDSPacketServiceEv
 	if s == nil {
 		return nil, errors.New("watching QMI WDS packet service status: session is nil")
 	}
-	transport, err := s.client.indicationTransport()
-	if err != nil {
-		return nil, err
-	}
 	s.mu.RLock()
 	clientID := s.wdsClientID
 	ready := s.wdsClientReady
@@ -410,6 +406,11 @@ func (s *PDNSession) WatchStatus(ctx context.Context) (<-chan WDSPacketServiceEv
 
 	watchCtx, cancel := context.WithCancel(ctx)
 	go cancelPDNWatch(watchCtx, s.done, cancel)
+	transport, err := s.client.indicationTransportContext(watchCtx)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
 	statuses, err := transport.Indications(watchCtx, ServiceWDS, clientID, MessageWDSGetPacketServiceStatus)
 	if err != nil {
 		cancel()
@@ -420,11 +421,11 @@ func (s *PDNSession) WatchStatus(ctx context.Context) (<-chan WDSPacketServiceEv
 		cancel()
 		return nil, fmt.Errorf("watching QMI WDS extended IP configuration: %w", err)
 	}
-	if err := s.acquireStatusIndications(ctx); err != nil {
+	if err := s.acquireStatusIndications(watchCtx); err != nil {
 		cancel()
 		return nil, err
 	}
-	initial, err := s.Status(ctx)
+	initial, err := s.Status(watchCtx)
 	if err != nil {
 		s.releaseStatusIndications()
 		cancel()
@@ -492,7 +493,9 @@ func (s *PDNSession) WatchStatus(ctx context.Context) (<-chan WDSPacketServiceEv
 }
 
 func (s *PDNSession) acquireStatusIndications(ctx context.Context) error {
-	s.watchMu.Lock()
+	if err := s.watchMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer s.watchMu.Unlock()
 	if s.statusWatchers > 0 {
 		s.statusWatchers++
@@ -511,6 +514,13 @@ func (s *PDNSession) releaseStatusIndications() {
 
 	s.watchMu.Lock()
 	defer s.watchMu.Unlock()
+	// Once teardown begins, CloseContext handles the final registration
+	// before it releases the WDS client.
+	select {
+	case <-s.done:
+		return
+	default:
+	}
 	if s.statusWatchers == 0 {
 		return
 	}

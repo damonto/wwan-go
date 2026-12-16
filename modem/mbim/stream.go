@@ -8,36 +8,10 @@ import (
 
 	mbimproto "github.com/damonto/wwan-go/mbim"
 	"github.com/damonto/wwan-go/modem/contract"
+	"github.com/damonto/wwan-go/modem/internal/watch"
 )
 
-const (
-	watchPollInterval   = 2 * time.Second
-	watchResyncInterval = time.Minute
-	watchSIMRetryLimit  = 30
-)
-
-func pollStream[T any](ctx context.Context, query func(context.Context) (T, error)) <-chan Result[T] {
-	return contract.PollStream(ctx, watchPollInterval, query)
-}
-
-func queryAndSend[T any](ctx context.Context, out chan<- Result[T], query func(context.Context) (T, error)) (T, bool) {
-	value, err := query(ctx)
-	if ctx.Err() != nil {
-		return value, false
-	}
-	if !contract.SendStreamResult(ctx, out, Result[T]{Value: value, Err: err}) {
-		return value, false
-	}
-	return value, err == nil
-}
-
-func forwardPollStream[T any](ctx context.Context, out chan<- Result[T], query func(context.Context) (T, error)) {
-	for result := range pollStream(ctx, query) {
-		if !contract.SendStreamResult(ctx, out, result) {
-			return
-		}
-	}
-}
+const watchSIMRetryLimit = 30
 
 func sendWatchError[T any](ctx context.Context, out chan<- Result[T], result Result[T]) {
 	// The watcher terminates immediately after this best-effort error report.
@@ -118,27 +92,27 @@ func (b *Backend) WatchStatus(ctx context.Context) (<-chan Result[Status], error
 	radioEvents, err := b.client.WatchIndicationResults(watchCtx, mbimproto.ServiceBasicConnect, mbimproto.CIDRadioState)
 	if err != nil {
 		cancel()
-		return pollStream(ctx, b.Status), nil
+		return watch.Poll(ctx, b.Status), nil
 	}
 	subscriberEvents, err := b.client.WatchIndicationResults(watchCtx, mbimproto.ServiceBasicConnect, mbimproto.CIDSubscriberReadyStatus)
 	if err != nil {
 		cancel()
-		return pollStream(ctx, b.Status), nil
+		return watch.Poll(ctx, b.Status), nil
 	}
 	registrationEvents, err := b.client.WatchIndicationResults(watchCtx, mbimproto.ServiceBasicConnect, mbimproto.CIDRegisterState)
 	if err != nil {
 		cancel()
-		return pollStream(ctx, b.Status), nil
+		return watch.Poll(ctx, b.Status), nil
 	}
 	packetEvents, err := b.client.WatchIndicationResults(watchCtx, mbimproto.ServiceBasicConnect, mbimproto.CIDPacketService)
 	if err != nil {
 		cancel()
-		return pollStream(ctx, b.Status), nil
+		return watch.Poll(ctx, b.Status), nil
 	}
 	signalEvents, err := b.client.WatchIndicationResults(watchCtx, mbimproto.ServiceBasicConnect, mbimproto.CIDSignalState)
 	if err != nil {
 		cancel()
-		return pollStream(ctx, b.Status), nil
+		return watch.Poll(ctx, b.Status), nil
 	}
 	if err := b.ensureWatchNotifications(ctx, mbimproto.DeviceServiceSubscribeEntry{
 		ServiceID: mbimproto.ServiceBasicConnect,
@@ -151,7 +125,7 @@ func (b *Backend) WatchStatus(ctx context.Context) (<-chan Result[Status], error
 		},
 	}); err != nil {
 		cancel()
-		return pollStream(ctx, b.Status), nil
+		return watch.Poll(ctx, b.Status), nil
 	}
 
 	version := b.client.Version().MBIMExVersion
@@ -160,17 +134,14 @@ func (b *Backend) WatchStatus(ctx context.Context) (<-chan Result[Status], error
 		defer close(out)
 		defer cancel()
 
-		current, err := b.Status(watchCtx)
-		if watchCtx.Err() != nil {
-			return
-		}
-		if !contract.SendStreamResult(watchCtx, out, Result[Status]{Value: current, Err: err}) || err != nil {
+		current, ok := watch.QueryAndSend(watchCtx, out, b.Status)
+		if !ok {
 			return
 		}
 
-		resync := time.NewTimer(watchResyncInterval)
+		resync := time.NewTimer(watch.ResyncInterval)
 		defer resync.Stop()
-		simRetry := time.NewTicker(watchPollInterval)
+		simRetry := time.NewTicker(watch.PollInterval)
 		defer simRetry.Stop()
 		simRetryAttempts := 0
 		for {
@@ -262,16 +233,12 @@ func (b *Backend) WatchStatus(ctx context.Context) (<-chan Result[Status], error
 					signalEvents = nil
 					break
 				}
-				if result.Err != nil {
-					sendWatchError(watchCtx, out, watchErrorResult(current, "watching signal state", result.Err))
+				signal := decodeSignalIndication(result, version)
+				if signal.Err != nil {
+					sendWatchError(watchCtx, out, Result[Status]{Value: current, Err: signal.Err})
 					return
 				}
-				signal := mbimproto.SignalStateInfo{MBIMExVersion: version}
-				if err := signal.UnmarshalBinary(result.Value.InformationBuffer); err != nil {
-					sendWatchError(watchCtx, out, watchErrorResult(current, "decoding signal state indication", err))
-					return
-				}
-				current.SignalQuality = signalFromState(signal).Quality
+				current.SignalQuality = signal.Value.Quality
 				if !contract.SendStreamResult(watchCtx, out, Result[Status]{Value: current}) {
 					return
 				}
@@ -292,21 +259,18 @@ func (b *Backend) WatchStatus(ctx context.Context) (<-chan Result[Status], error
 					return
 				}
 			case <-resync.C:
-				value, readErr := b.Status(watchCtx)
-				if watchCtx.Err() != nil {
+				value, sent := watch.QueryAndSend(watchCtx, out, b.Status)
+				if !sent {
 					return
 				}
 				current = value
 				simRetryAttempts = 0
-				if !contract.SendStreamResult(watchCtx, out, Result[Status]{Value: current, Err: readErr}) || readErr != nil {
-					return
-				}
-				resync.Reset(watchResyncInterval)
+				resync.Reset(watch.ResyncInterval)
 			}
 
 			if radioEvents == nil && subscriberEvents == nil && registrationEvents == nil && packetEvents == nil && signalEvents == nil {
 				cancel()
-				forwardPollStream(ctx, out, b.Status)
+				watch.ForwardPoll(ctx, out, b.Status)
 				return
 			}
 		}
@@ -314,19 +278,26 @@ func (b *Backend) WatchStatus(ctx context.Context) (<-chan Result[Status], error
 	return out, nil
 }
 
-func (b *Backend) WatchSIM(ctx context.Context) (<-chan Result[SIMInfo], error) {
-	watchCtx, cancel := context.WithCancel(ctx)
-	events, err := b.client.WatchIndicationResults(watchCtx, mbimproto.ServiceBasicConnect, mbimproto.CIDSubscriberReadyStatus)
+func (b *Backend) watchBasicConnect(ctx context.Context, cid uint32) (<-chan mbimproto.WatchResult[mbimproto.Indication], error) {
+	events, err := b.client.WatchIndicationResults(ctx, mbimproto.ServiceBasicConnect, cid)
 	if err != nil {
-		cancel()
-		return pollStream(ctx, b.SIMInfo), nil
+		return nil, err
 	}
 	if err := b.ensureWatchNotifications(ctx, mbimproto.DeviceServiceSubscribeEntry{
 		ServiceID: mbimproto.ServiceBasicConnect,
-		CIDs:      []uint32{mbimproto.CIDSubscriberReadyStatus},
+		CIDs:      []uint32{cid},
 	}); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+func (b *Backend) WatchSIM(ctx context.Context) (<-chan Result[SIMInfo], error) {
+	watchCtx, cancel := context.WithCancel(ctx)
+	events, err := b.watchBasicConnect(watchCtx, mbimproto.CIDSubscriberReadyStatus)
+	if err != nil {
 		cancel()
-		return pollStream(ctx, b.SIMInfo), nil
+		return watch.Poll(ctx, b.SIMInfo), nil
 	}
 
 	version := b.client.Version().MBIMExVersion
@@ -334,14 +305,14 @@ func (b *Backend) WatchSIM(ctx context.Context) (<-chan Result[SIMInfo], error) 
 	go func() {
 		defer close(out)
 		defer cancel()
-		current, ok := queryAndSend(watchCtx, out, b.SIMInfo)
+		current, ok := watch.QueryAndSend(watchCtx, out, b.SIMInfo)
 		if !ok {
 			return
 		}
 
-		resync := time.NewTimer(watchResyncInterval)
+		resync := time.NewTimer(watch.ResyncInterval)
 		defer resync.Stop()
-		simRetry := time.NewTicker(watchPollInterval)
+		simRetry := time.NewTicker(watch.PollInterval)
 		defer simRetry.Stop()
 		simRetryAttempts := 0
 		for {
@@ -355,7 +326,7 @@ func (b *Backend) WatchSIM(ctx context.Context) (<-chan Result[SIMInfo], error) 
 			case result, ok := <-events:
 				if !ok {
 					cancel()
-					forwardPollStream(ctx, out, b.SIMInfo)
+					watch.ForwardPoll(ctx, out, b.SIMInfo)
 					return
 				}
 				if result.Err != nil {
@@ -368,7 +339,7 @@ func (b *Backend) WatchSIM(ctx context.Context) (<-chan Result[SIMInfo], error) 
 					return
 				}
 				previousSIM := current.State
-				value, sent := queryAndSend(watchCtx, out, b.SIMInfo)
+				value, sent := watch.QueryAndSend(watchCtx, out, b.SIMInfo)
 				if !sent {
 					return
 				}
@@ -385,7 +356,7 @@ func (b *Backend) WatchSIM(ctx context.Context) (<-chan Result[SIMInfo], error) 
 				if readErr != nil || state == SIMStateUnknown {
 					continue
 				}
-				value, sent := queryAndSend(watchCtx, out, b.SIMInfo)
+				value, sent := watch.QueryAndSend(watchCtx, out, b.SIMInfo)
 				if !sent {
 					return
 				}
@@ -394,13 +365,13 @@ func (b *Backend) WatchSIM(ctx context.Context) (<-chan Result[SIMInfo], error) 
 					simRetryAttempts = 0
 				}
 			case <-resync.C:
-				value, sent := queryAndSend(watchCtx, out, b.SIMInfo)
+				value, sent := watch.QueryAndSend(watchCtx, out, b.SIMInfo)
 				if !sent {
 					return
 				}
 				current = value
 				simRetryAttempts = 0
-				resync.Reset(watchResyncInterval)
+				resync.Reset(watch.ResyncInterval)
 			}
 		}
 	}()
@@ -412,19 +383,19 @@ func (b *Backend) WatchNetwork(ctx context.Context) (<-chan Result[NetworkStatus
 	registrationEvents, err := b.client.WatchIndicationResults(watchCtx, mbimproto.ServiceBasicConnect, mbimproto.CIDRegisterState)
 	if err != nil {
 		cancel()
-		return pollStream(ctx, b.NetworkStatus), nil
+		return watch.Poll(ctx, b.NetworkStatus), nil
 	}
 	packetEvents, err := b.client.WatchIndicationResults(watchCtx, mbimproto.ServiceBasicConnect, mbimproto.CIDPacketService)
 	if err != nil {
 		cancel()
-		return pollStream(ctx, b.NetworkStatus), nil
+		return watch.Poll(ctx, b.NetworkStatus), nil
 	}
 	if err := b.ensureWatchNotifications(ctx, mbimproto.DeviceServiceSubscribeEntry{
 		ServiceID: mbimproto.ServiceBasicConnect,
 		CIDs:      []uint32{mbimproto.CIDRegisterState, mbimproto.CIDPacketService},
 	}); err != nil {
 		cancel()
-		return pollStream(ctx, b.NetworkStatus), nil
+		return watch.Poll(ctx, b.NetworkStatus), nil
 	}
 
 	version := b.client.Version().MBIMExVersion
@@ -433,15 +404,12 @@ func (b *Backend) WatchNetwork(ctx context.Context) (<-chan Result[NetworkStatus
 		defer close(out)
 		defer cancel()
 
-		current, err := b.NetworkStatus(watchCtx)
-		if watchCtx.Err() != nil {
-			return
-		}
-		if !contract.SendStreamResult(watchCtx, out, Result[NetworkStatus]{Value: current, Err: err}) || err != nil {
+		current, ok := watch.QueryAndSend(watchCtx, out, b.NetworkStatus)
+		if !ok {
 			return
 		}
 
-		resync := time.NewTimer(watchResyncInterval)
+		resync := time.NewTimer(watch.ResyncInterval)
 		defer resync.Stop()
 		for {
 			select {
@@ -484,20 +452,17 @@ func (b *Backend) WatchNetwork(ctx context.Context) (<-chan Result[NetworkStatus
 					return
 				}
 			case <-resync.C:
-				value, readErr := b.NetworkStatus(watchCtx)
-				if watchCtx.Err() != nil {
+				value, sent := watch.QueryAndSend(watchCtx, out, b.NetworkStatus)
+				if !sent {
 					return
 				}
 				current = value
-				if !contract.SendStreamResult(watchCtx, out, Result[NetworkStatus]{Value: current, Err: readErr}) || readErr != nil {
-					return
-				}
-				resync.Reset(watchResyncInterval)
+				resync.Reset(watch.ResyncInterval)
 			}
 
 			if registrationEvents == nil && packetEvents == nil {
 				cancel()
-				forwardPollStream(ctx, out, b.NetworkStatus)
+				watch.ForwardPoll(ctx, out, b.NetworkStatus)
 				return
 			}
 		}
@@ -506,62 +471,25 @@ func (b *Backend) WatchNetwork(ctx context.Context) (<-chan Result[NetworkStatus
 }
 
 func (b *Backend) WatchSignal(ctx context.Context) (<-chan Result[Signal], error) {
-	watchCtx, cancel := context.WithCancel(ctx)
-	events, err := b.client.WatchIndicationResults(watchCtx, mbimproto.ServiceBasicConnect, mbimproto.CIDSignalState)
-	if err != nil {
-		cancel()
-		return pollStream(ctx, b.Signal), nil
+	subscribe := func(ctx context.Context) (<-chan mbimproto.WatchResult[mbimproto.Indication], error) {
+		return b.watchBasicConnect(ctx, mbimproto.CIDSignalState)
 	}
-	if err := b.ensureWatchNotifications(ctx, mbimproto.DeviceServiceSubscribeEntry{
-		ServiceID: mbimproto.ServiceBasicConnect,
-		CIDs:      []uint32{mbimproto.CIDSignalState},
-	}); err != nil {
-		cancel()
-		return pollStream(ctx, b.Signal), nil
-	}
-
 	version := b.client.Version().MBIMExVersion
-	out := make(chan Result[Signal], 1)
-	go func() {
-		defer close(out)
-		defer cancel()
-		if _, ok := queryAndSend(watchCtx, out, b.Signal); !ok {
-			return
-		}
+	decode := func(result mbimproto.WatchResult[mbimproto.Indication]) Result[Signal] {
+		return decodeSignalIndication(result, version)
+	}
+	return watch.Snapshots(ctx, subscribe, b.Signal, decode), nil
+}
 
-		resync := time.NewTimer(watchResyncInterval)
-		defer resync.Stop()
-		for {
-			select {
-			case <-watchCtx.Done():
-				return
-			case result, ok := <-events:
-				if !ok {
-					cancel()
-					forwardPollStream(ctx, out, b.Signal)
-					return
-				}
-				if result.Err != nil {
-					sendWatchError(watchCtx, out, watchErrorResult(Signal{}, "watching signal state", result.Err))
-					return
-				}
-				signal := mbimproto.SignalStateInfo{MBIMExVersion: version}
-				if err := signal.UnmarshalBinary(result.Value.InformationBuffer); err != nil {
-					sendWatchError(watchCtx, out, watchErrorResult(Signal{}, "decoding signal state indication", err))
-					return
-				}
-				if !contract.SendStreamResult(watchCtx, out, Result[Signal]{Value: signalFromState(signal)}) {
-					return
-				}
-			case <-resync.C:
-				if _, ok := queryAndSend(watchCtx, out, b.Signal); !ok {
-					return
-				}
-				resync.Reset(watchResyncInterval)
-			}
-		}
-	}()
-	return out, nil
+func decodeSignalIndication(result mbimproto.WatchResult[mbimproto.Indication], version uint16) Result[Signal] {
+	if result.Err != nil {
+		return watchErrorResult(Signal{}, "watching signal state", result.Err)
+	}
+	signal := mbimproto.SignalStateInfo{MBIMExVersion: version}
+	if err := signal.UnmarshalBinary(result.Value.InformationBuffer); err != nil {
+		return watchErrorResult(Signal{}, "decoding signal state indication", err)
+	}
+	return Result[Signal]{Value: signalFromState(signal)}
 }
 
 func applyRegistrationToStatus(status *Status, registration mbimproto.RegistrationStateInfo) {
@@ -578,5 +506,3 @@ func applyPacketToStatus(status *Status, packet mbimproto.PacketServiceInfo) {
 func shouldRetrySIMState(state SIMState, attempts int) bool {
 	return state == SIMStateUnknown && attempts < watchSIMRetryLimit
 }
-
-func knownSignal(db float64) SignalValue { return SignalValue{DB: db, Known: true} }

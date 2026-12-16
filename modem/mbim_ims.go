@@ -18,5 +18,7 @@ func (m *Modem) OpenMBIMIMSPDN(ctx context.Context, cfg mbimproto.IMSPDNConfig) 
 	if !ok {
 		return nil, ErrNotSupported
 	}
+	ctx, cancel := withLifetime(ctx, m.lifetime)
+	defer cancel()
 	return backend.OpenIMSPDN(ctx, cfg)
 }

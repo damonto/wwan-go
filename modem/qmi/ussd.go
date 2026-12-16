@@ -6,6 +6,7 @@ import (
 	"slices"
 	"unicode/utf16"
 
+	"github.com/damonto/wwan-go/modem/contract"
 	"github.com/damonto/wwan-go/modem/sms"
 	"github.com/damonto/wwan-go/qcom"
 )
@@ -60,17 +61,17 @@ func (b *Backend) WatchUSSD(ctx context.Context) (<-chan Result[USSDMessage], er
 		defer close(out)
 		for update := range updates {
 			if update.Released {
-				if !sendStreamResult(ctx, out, Result[USSDMessage]{Value: USSDMessage{State: USSDStateTerminated}}) {
+				if !contract.SendStreamResult(ctx, out, Result[USSDMessage]{Value: USSDMessage{State: USSDStateTerminated}}) {
 					return
 				}
 				continue
 			}
 			message, err := ussdMessageFromEvent(update)
 			if err != nil {
-				sendStreamResult(ctx, out, Result[USSDMessage]{Err: err})
+				contract.SendStreamResult(ctx, out, Result[USSDMessage]{Err: err})
 				return
 			}
-			if !sendStreamResult(ctx, out, Result[USSDMessage]{Value: message}) {
+			if !contract.SendStreamResult(ctx, out, Result[USSDMessage]{Value: message}) {
 				return
 			}
 		}

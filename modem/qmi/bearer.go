@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/damonto/wwan-go/modem/contract"
 	"github.com/damonto/wwan-go/qcom"
 )
 
@@ -20,6 +21,7 @@ type session struct {
 	connected []bool
 	infoValue BearerInfo
 	started   time.Time
+	closed    bool
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -56,7 +58,7 @@ func (b *Backend) ConnectPort(ctx context.Context, cfg ConnectConfig, port Port)
 		pdnCfg := pdnConfig(cfg, preference, port, muxID)
 		pdn, err := b.client.OpenPDN(ctx, pdnCfg)
 		if err != nil {
-			closeErr := closeSessions(sessions)
+			closeErr := closeSessions(context.Background(), sessions)
 			linkErr := link.Close()
 			return nil, errors.Join(
 				fmt.Errorf("connecting %s data session: %w", preference, err),
@@ -119,7 +121,7 @@ func (s *session) Info() BearerInfo {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := s.infoValue
-	result.Network = cloneNetworkConfig(result.Network)
+	result.Network = contract.CloneNetworkConfig(result.Network)
 	return result
 }
 
@@ -190,7 +192,7 @@ func (s *session) Watch(ctx context.Context) (<-chan Result[BearerEvent], error)
 		defer cancel()
 		for update := range updates {
 			if update.value.RefreshError != nil {
-				sendStreamResult(ctx, out, Result[BearerEvent]{Err: update.value.RefreshError})
+				contract.SendStreamResult(ctx, out, Result[BearerEvent]{Err: update.value.RefreshError})
 				return
 			}
 			infos := make([]qcom.PDNInfo, len(sessions))
@@ -198,11 +200,15 @@ func (s *session) Watch(ctx context.Context) (<-chan Result[BearerEvent], error)
 				infos[i] = session.Info()
 			}
 			s.mu.Lock()
+			if s.closed {
+				s.mu.Unlock()
+				return
+			}
 			s.connected[update.index] = update.value.Status.ConnectionStatus == qcom.WDSConnectionStatusConnected
 			s.infoValue.Connected = slices.Contains(s.connected, true)
 			s.infoValue.Network = mergeNetworkConfigs(s.infoValue.Network.Interface, infos)
 			s.mu.Unlock()
-			if !sendStreamResult(ctx, out, Result[BearerEvent]{Value: BearerEvent{Info: s.Info()}}) {
+			if !contract.SendStreamResult(ctx, out, Result[BearerEvent]{Value: BearerEvent{Info: s.Info()}}) {
 				return
 			}
 		}
@@ -210,17 +216,29 @@ func (s *session) Watch(ctx context.Context) (<-chan Result[BearerEvent], error)
 	return out, nil
 }
 
-func (s *session) Disconnect(context.Context) error { return s.Close() }
+func (s *session) Closed() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.closed
+}
 
 func (s *session) Close() error {
+	return s.Disconnect(context.Background())
+}
+
+func (s *session) Disconnect(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.closeOnce.Do(func() {
 		s.mu.RLock()
 		sessions := slices.Clone(s.sessions)
 		s.mu.RUnlock()
-		sessionErr := closeSessions(sessions)
+		sessionErr := closeSessions(ctx, sessions)
 		linkErr := s.link.Close()
 		s.closeErr = errors.Join(sessionErr, linkErr)
 		s.mu.Lock()
+		s.closed = true
 		s.infoValue.Connected = false
 		clear(s.connected)
 		s.mu.Unlock()
@@ -228,10 +246,15 @@ func (s *session) Close() error {
 	return s.closeErr
 }
 
-func closeSessions(sessions []*qcom.PDNSession) error {
+func closeSessions(ctx context.Context, sessions []*qcom.PDNSession) error {
 	var errs []error
 	for i, session := range sessions {
-		if err := session.Close(); err != nil {
+		// Once a dual-stack teardown begins, finish the remaining family
+		// even if the caller canceled the first Stop Network request.
+		if ctx.Err() != nil {
+			ctx = context.WithoutCancel(ctx)
+		}
+		if err := session.CloseContext(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("closing bearer session %d: %w", i, err))
 		}
 	}
@@ -289,13 +312,6 @@ func appendUnique[T comparable](values []T, candidates ...T) []T {
 	return values
 }
 
-func cloneNetworkConfig(config NetworkConfig) NetworkConfig {
-	config.Addresses = slices.Clone(config.Addresses)
-	config.Gateways = slices.Clone(config.Gateways)
-	config.DNS = slices.Clone(config.DNS)
-	return config
-}
-
 func ipPreferences(family IPFamily) []qcom.WDSIPPreference {
 	switch family {
 	case IPFamilyIPv4:
@@ -306,17 +322,5 @@ func ipPreferences(family IPFamily) []qcom.WDSIPPreference {
 		return []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4, qcom.WDSIPPreferenceIPv6}
 	default:
 		return []qcom.WDSIPPreference{qcom.WDSIPPreferenceDefault}
-	}
-}
-
-func sendStreamResult[T any](ctx context.Context, out chan<- Result[T], result Result[T]) bool {
-	if ctx.Err() != nil {
-		return false
-	}
-	select {
-	case out <- result:
-		return true
-	case <-ctx.Done():
-		return false
 	}
 }

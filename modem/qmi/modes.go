@@ -44,7 +44,7 @@ func (b *Backend) readModeState(ctx context.Context) (modeState, error) {
 	preference, err := b.client.SystemSelectionPreference(ctx)
 	if err != nil {
 		if isUnsupported(err) {
-			return modeState{}, fmt.Errorf("reading modes: system selection preference is required: %w", ErrNotSupported)
+			return modeState{}, fmt.Errorf("reading modes: system selection preference is required: %w: %w", ErrNotSupported, err)
 		}
 		return modeState{}, err
 	}

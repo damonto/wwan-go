@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	mbimproto "github.com/damonto/wwan-go/mbim"
+	"github.com/damonto/wwan-go/modem/contract"
 	"github.com/damonto/wwan-go/modem/sms"
 )
 
@@ -160,11 +161,11 @@ func (b *Backend) WatchMessages(ctx context.Context) (<-chan Result[Message], er
 		assembler := sms.Assembler{}
 		emitPart := func(part sms.Part) bool {
 			assembled, complete := assembler.Add(part)
-			return !complete || sendStreamResult(watchCtx, out, Result[Message]{Value: assembled})
+			return !complete || contract.SendStreamResult(watchCtx, out, Result[Message]{Value: assembled})
 		}
 		sendError := func(err error) {
 			// The watcher terminates immediately after this best-effort error report.
-			_ = sendStreamResult(watchCtx, out, Result[Message]{Err: err})
+			_ = contract.SendStreamResult(watchCtx, out, Result[Message]{Err: err})
 		}
 
 		for storedMessages != nil || flashMessages != nil {
@@ -191,7 +192,7 @@ func (b *Backend) WatchMessages(ctx context.Context) (<-chan Result[Message], er
 				part, err := b.readMessagePart(watchCtx, status.MessageIndex)
 				if err != nil {
 					if _, ok := errors.AsType[*MessageDecodeError](err); ok {
-						if !sendStreamResult(watchCtx, out, Result[Message]{Err: err}) {
+						if !contract.SendStreamResult(watchCtx, out, Result[Message]{Err: err}) {
 							return
 						}
 						continue
@@ -224,7 +225,7 @@ func (b *Backend) WatchMessages(ctx context.Context) (<-chan Result[Message], er
 						return
 					}
 					for _, decodeErr := range listErr.Errors {
-						if !sendStreamResult(watchCtx, out, Result[Message]{Err: decodeErr}) {
+						if !contract.SendStreamResult(watchCtx, out, Result[Message]{Err: decodeErr}) {
 							return
 						}
 					}

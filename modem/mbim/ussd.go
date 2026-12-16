@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	mbimproto "github.com/damonto/wwan-go/mbim"
+	"github.com/damonto/wwan-go/modem/contract"
 	"github.com/damonto/wwan-go/modem/sms"
 )
 
@@ -65,7 +66,7 @@ func (b *Backend) WatchUSSD(ctx context.Context) (<-chan Result[USSDMessage], er
 		defer cancel()
 		sendError := func(err error) {
 			// The watcher terminates immediately after this best-effort error report.
-			_ = sendStreamResult(watchCtx, out, Result[USSDMessage]{Err: err})
+			_ = contract.SendStreamResult(watchCtx, out, Result[USSDMessage]{Err: err})
 		}
 		for update := range updates {
 			if update.Err != nil {
@@ -82,7 +83,7 @@ func (b *Backend) WatchUSSD(ctx context.Context) (<-chan Result[USSDMessage], er
 				sendError(err)
 				return
 			}
-			if !sendStreamResult(watchCtx, out, Result[USSDMessage]{Value: message}) {
+			if !contract.SendStreamResult(watchCtx, out, Result[USSDMessage]{Value: message}) {
 				return
 			}
 		}

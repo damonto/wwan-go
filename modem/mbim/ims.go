@@ -51,18 +51,15 @@ func (b *Backend) openIMSPDN(ctx context.Context, client sessionControl, open fu
 		id := uint32(cfg.SessionID)
 		requested = &id
 	}
-	ctx, stop := b.sessionContext(ctx)
-	defer stop()
-
-	b.sessionMu.Lock()
-	id, err := b.reserveSessionLocked(ctx, client, requested, true)
+	ctx, stop, err := b.beginSessionOpen(ctx)
 	if err != nil {
-		b.sessionMu.Unlock()
 		return nil, err
 	}
-	b.imsOpenWG.Add(1)
-	b.sessionMu.Unlock()
-	defer b.imsOpenWG.Done()
+	defer stop()
+	id, err := b.reserveSession(ctx, client, requested, imsSession)
+	if err != nil {
+		return nil, err
+	}
 
 	cfg.SessionID, cfg.SessionIDSet = mbimproto.SessionID(id), true
 	pdn, err := open(ctx, cfg)
@@ -88,11 +85,4 @@ func (b *Backend) openIMSPDN(ctx context.Context, client sessionControl, open fu
 	}
 	b.releaseIMSSession(id)
 	return nil, err
-}
-
-func (b *Backend) releaseIMSSession(id uint32) {
-	b.sessionMu.Lock()
-	b.slots[id] = sessionFormerIMS
-	delete(b.imsSessions, id)
-	b.sessionMu.Unlock()
 }

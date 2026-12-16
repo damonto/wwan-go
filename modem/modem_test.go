@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/damonto/wwan-go/modem/contract"
 )
 
 type lifecycleBackend struct {
@@ -128,7 +130,7 @@ func (s *lifecycleSession) Info() BearerInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	value := s.value
-	value.Network = cloneNetworkConfig(value.Network)
+	value.Network = contract.CloneNetworkConfig(value.Network)
 	return value
 }
 
@@ -275,7 +277,7 @@ func TestModemClose(t *testing.T) {
 			backend := &lifecycleBackend{}
 			session := &lifecycleSession{value: BearerInfo{Connected: true}}
 			m := newModem(Port{Type: PortQMI, Path: "/dev/test"}, AccessDirect, backend)
-			bearer := &Bearer{id: 1, modem: m, session: session, done: make(chan struct{})}
+			bearer := newBearer(m, 1, session)
 			m.bearers[1] = bearer
 
 			if err := m.Close(); err != nil {
@@ -304,7 +306,7 @@ func TestBearerCloseStopsWatch(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			backend := &lifecycleBackend{}
 			m := newModem(Port{Type: PortMBIM, Path: "/dev/test"}, AccessDirect, backend)
-			bearer := &Bearer{id: 1, modem: m, session: &lifecycleSession{}, done: make(chan struct{})}
+			bearer := newBearer(m, 1, &lifecycleSession{})
 			m.bearers[1] = bearer
 			stream, err := bearer.Watch(context.Background())
 			if err != nil {
@@ -340,7 +342,7 @@ func TestBearerDisconnectFinalizesTerminalSessionError(t *testing.T) {
 				disconnectKeepsConnected: tt.disconnectKeepsConnected,
 			}
 			modem := newModem(Port{Type: PortQMI, Path: "/dev/test"}, AccessDirect, &lifecycleBackend{})
-			bearer := &Bearer{id: 1, modem: modem, session: session, done: make(chan struct{})}
+			bearer := newBearer(modem, 1, session)
 			modem.bearers[1] = bearer
 
 			err := bearer.Disconnect(t.Context())
@@ -354,7 +356,7 @@ func TestBearerDisconnectFinalizesTerminalSessionError(t *testing.T) {
 				t.Fatalf("bearer closed = %t, want %t", bearer.closed, tt.wantClosed)
 			}
 			select {
-			case <-bearer.done:
+			case <-bearer.lifetime.Done():
 				if !tt.wantClosed {
 					t.Fatal("retryable bearer lifetime was closed")
 				}

@@ -7,11 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"sync"
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/internal/transport"
 )
 
 var errTransportClosed = errors.New("QRTR transport is closed")
@@ -180,7 +180,7 @@ type serviceTransport struct {
 	conn    packetConn
 	service qcom.ServiceType
 
-	writeGate chan struct{}
+	writeGate transport.WriteGate
 	readOnce  sync.Once
 	mu        sync.Mutex
 	pending   map[messageKey]chan responseResult
@@ -194,7 +194,7 @@ func newServiceTransport(conn packetConn, service qcom.ServiceType) *serviceTran
 	return &serviceTransport{
 		conn:      conn,
 		service:   service,
-		writeGate: newWriteGate(),
+		writeGate: transport.NewWriteGate(),
 		pending:   make(map[messageKey]chan responseResult),
 		subs:      make(map[uint64]*subscription),
 	}
@@ -220,7 +220,7 @@ func (t *serviceTransport) Do(ctx context.Context, req qcom.Request) (qcom.Respo
 		return qcom.Response{}, err
 	}
 
-	waitCtx, cancel := requestContext(ctx, req.Timeout)
+	waitCtx, cancel := transport.RequestContext(ctx, req.Timeout)
 	defer cancel()
 
 	key := messageKey{
@@ -233,20 +233,14 @@ func (t *serviceTransport) Do(ctx context.Context, req qcom.Request) (qcom.Respo
 	}
 	t.startReader()
 
-	if err := acquireWrite(waitCtx, t.writeGate); err != nil {
+	if err := t.writeGate.Acquire(waitCtx); err != nil {
 		t.removePending(key)
 		return qcom.Response{}, err
 	}
-	if err := waitCtx.Err(); err != nil {
-		releaseWrite(t.writeGate)
-		t.removePending(key)
-		return qcom.Response{}, err
-	}
-
 	deadline, hasDeadline := waitCtx.Deadline()
 	if hasDeadline {
 		if err := deadlineWriter.SetWriteDeadline(deadline); err != nil {
-			releaseWrite(t.writeGate)
+			t.writeGate.Release()
 			t.removePending(key)
 			return qcom.Response{}, fmt.Errorf("setting QRTR write deadline: %w", err)
 		}
@@ -267,13 +261,13 @@ func (t *serviceTransport) Do(ctx context.Context, req qcom.Request) (qcom.Respo
 	}
 	// A stale deadline would incorrectly fail the next request on this service.
 	_ = deadlineWriter.SetWriteDeadline(time.Time{})
-	releaseWrite(t.writeGate)
+	t.writeGate.Release()
 	if writeErr != nil {
 		if !t.expirePending(key, result) {
 			outcome := <-result
 			return outcome.resp, outcome.err
 		}
-		if ctxErr := waitCtx.Err(); ctxErr != nil && writeInterruptedByContext(writeErr) && (written == 0 || written == len(packet)) {
+		if ctxErr := waitCtx.Err(); ctxErr != nil && transport.WriteInterruptedByContext(writeErr) && (written == 0 || written == len(packet)) {
 			return qcom.Response{}, ctxErr
 		}
 		terminalErr := fmt.Errorf("writing QRTR request: %w", writeErr)
@@ -293,24 +287,18 @@ func (t *serviceTransport) Do(ctx context.Context, req qcom.Request) (qcom.Respo
 	}
 }
 
-func writeInterruptedByContext(err error) bool {
-	return errors.Is(err, context.Canceled) ||
-		errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, os.ErrDeadlineExceeded)
-}
-
 func (t *serviceTransport) Indications(ctx context.Context, id qcom.MessageID) (<-chan qcom.Indication, error) {
 	sub := newSubscription(ctx, id)
 
 	t.mu.Lock()
 	if t.readErr != nil {
 		t.mu.Unlock()
-		sub.stop()
+		sub.queue.Stop()
 		return nil, t.readErr
 	}
 	if t.closed {
 		t.mu.Unlock()
-		sub.stop()
+		sub.queue.Stop()
 		return nil, errTransportClosed
 	}
 	t.nextSub++
@@ -320,7 +308,7 @@ func (t *serviceTransport) Indications(ctx context.Context, id qcom.MessageID) (
 
 	t.startReader()
 	go t.removeFinishedSubscription(idn, sub)
-	return sub.ch, nil
+	return sub.queue.Indications(), nil
 }
 
 type messageKey struct {
@@ -335,122 +323,14 @@ type responseResult struct {
 
 type subscription struct {
 	message qcom.MessageID
-	ch      chan qcom.Indication
-	notify  chan struct{}
-	done    chan struct{}
-	cancel  context.CancelFunc
-
-	stopOnce sync.Once
-	mu       sync.Mutex
-	queue    []qcom.Indication
-	stopped  bool
+	queue   *transport.Queue
 }
 
 func newSubscription(ctx context.Context, message qcom.MessageID) *subscription {
-	subCtx, cancel := context.WithCancel(ctx)
-	sub := &subscription{
+	return &subscription{
 		message: message,
-		ch:      make(chan qcom.Indication, 16),
-		notify:  make(chan struct{}, 1),
-		done:    make(chan struct{}),
-		cancel:  cancel,
+		queue:   transport.NewQueue(ctx),
 	}
-	go sub.run(subCtx)
-	return sub
-}
-
-func (s *subscription) run(ctx context.Context) {
-	defer close(s.done)
-	defer close(s.ch)
-
-	for {
-		if ind, ok := s.next(); ok {
-			select {
-			case s.ch <- ind:
-			case <-ctx.Done():
-				s.flushBuffered(ind)
-				return
-			}
-			continue
-		}
-
-		select {
-		case <-s.notify:
-		case <-ctx.Done():
-			s.flushBuffered()
-			return
-		}
-	}
-}
-
-func (s *subscription) flushBuffered(first ...qcom.Indication) {
-	for _, ind := range first {
-		select {
-		case s.ch <- ind:
-		default:
-			return
-		}
-	}
-	for {
-		ind, ok := s.next()
-		if !ok {
-			return
-		}
-		select {
-		case s.ch <- ind:
-		default:
-			return
-		}
-	}
-}
-
-func (s *subscription) next() (qcom.Indication, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.queue) == 0 {
-		return qcom.Indication{}, false
-	}
-
-	ind := s.queue[0]
-	s.queue[0] = qcom.Indication{}
-	s.queue = s.queue[1:]
-	if len(s.queue) == 0 {
-		s.queue = nil
-	}
-	return ind, true
-}
-
-func (s *subscription) enqueue(ind qcom.Indication) {
-	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		return
-	}
-	s.queue = append(s.queue, ind)
-	s.mu.Unlock()
-
-	select {
-	case s.notify <- struct{}{}:
-	default:
-	}
-}
-
-func (s *subscription) stop() {
-	s.stopOnce.Do(func() {
-		s.mu.Lock()
-		s.stopped = true
-		s.mu.Unlock()
-		s.cancel()
-	})
-	<-s.done
-}
-
-func requestContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	deadline, ok := qcom.RequestDeadline(ctx, timeout)
-	if !ok {
-		return ctx, func() {}
-	}
-	return context.WithDeadline(ctx, deadline)
 }
 
 func (t *serviceTransport) addPending(key messageKey, ch chan responseResult) error {
@@ -486,7 +366,7 @@ func (t *serviceTransport) expirePending(key messageKey, ch chan responseResult)
 }
 
 func (t *serviceTransport) removeFinishedSubscription(id uint64, sub *subscription) {
-	<-sub.done
+	<-sub.queue.Done()
 	t.mu.Lock()
 	if t.subs[id] == sub {
 		delete(t.subs, id)
@@ -500,7 +380,7 @@ func (t *serviceTransport) removeSubscription(id uint64) {
 	delete(t.subs, id)
 	t.mu.Unlock()
 	if sub != nil {
-		sub.stop()
+		sub.queue.Stop()
 	}
 }
 
@@ -561,7 +441,7 @@ func (t *serviceTransport) deliverIndication(ind qcom.Indication) {
 	t.mu.Unlock()
 
 	for _, sub := range subs {
-		sub.enqueue(ind)
+		sub.queue.Enqueue(ind)
 	}
 }
 
@@ -583,7 +463,7 @@ func (t *serviceTransport) fail(err error) {
 		ch <- responseResult{err: err}
 	}
 	for _, sub := range subs {
-		sub.stop()
+		sub.queue.Stop()
 	}
 }
 
@@ -617,23 +497,4 @@ func marshalRequest(req qcom.Request) ([]byte, error) {
 		return nil, fmt.Errorf("write QRTR QMI payload: %w", err)
 	}
 	return out.Bytes(), nil
-}
-
-func newWriteGate() chan struct{} {
-	gate := make(chan struct{}, 1)
-	gate <- struct{}{}
-	return gate
-}
-
-func acquireWrite(ctx context.Context, gate <-chan struct{}) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-gate:
-		return nil
-	}
-}
-
-func releaseWrite(gate chan<- struct{}) {
-	gate <- struct{}{}
 }

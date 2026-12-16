@@ -626,3 +626,46 @@ func (t *implicitClientTransport) ClientID(_ context.Context, service ServiceTyp
 	t.services = append(t.services, service)
 	return 0, nil
 }
+
+type cancelStopTransport struct {
+	*fakeTransport
+	cancel context.CancelFunc
+}
+
+func (t *cancelStopTransport) Do(ctx context.Context, req Request) (Response, error) {
+	if req.Service == ServiceWDS && req.MessageID == MessageWDSStopNetworkInterface {
+		t.cancel()
+		return Response{}, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return Response{}, err
+	}
+	return t.fakeTransport.Do(ctx, req)
+}
+
+func TestPDNSessionCloseContextReleasesClientAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	transport := &cancelStopTransport{cancel: cancel, fakeTransport: &fakeTransport{t: t, calls: []transportCall{
+		{check: func(req Request) {
+			if req.Service != ServiceControl || req.MessageID != MessageReleaseClientID {
+				t.Fatalf("unexpected request %+v", req)
+			}
+			assertTLV(t, req.TLVs, 0x01, []byte{byte(ServiceWDS), 2})
+		}, resp: successResponse(MessageReleaseClientID)},
+	}}}
+	s := &PDNSession{
+		client:      &Client{transport: transport, slot: 1},
+		info:        PDNInfo{PacketDataReady: true},
+		wdsClientID: 2, wdsClientReady: true, releaseWDSClient: true, packetDataHandle: 42,
+	}
+	if err := s.CloseContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CloseContext() = %v, want cancellation", err)
+	}
+	if err := s.Close(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("repeated Close() = %v, want cancellation", err)
+	}
+	if s.Info().PacketDataReady || s.wdsClientReady || transport.callCount() != 1 {
+		t.Fatal("canceled teardown did not release the WDS client exactly once")
+	}
+}

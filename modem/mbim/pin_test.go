@@ -101,3 +101,63 @@ func TestPINFailurePreservesResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyPINRetries(t *testing.T) {
+	tests := []struct {
+		name    string
+		initial SIMInfo
+		pin     mbimproto.PINInfo
+		wantPIN uint8
+		wantPUK uint8
+	}{
+		{
+			name:    "PIN1 attempts",
+			pin:     mbimproto.PINInfo{Type: mbimproto.PINTypePIN1, RemainingAttempts: 3},
+			wantPIN: 3,
+		},
+		{
+			name:    "PUK1 attempts",
+			pin:     mbimproto.PINInfo{Type: mbimproto.PINTypePUK1, RemainingAttempts: 10},
+			wantPUK: 10,
+		},
+		{
+			name:    "MBIM unknown attempts",
+			initial: SIMInfo{PINRetries: 3, PUKRetries: 10},
+			pin:     mbimproto.PINInfo{Type: mbimproto.PINTypePIN1, RemainingAttempts: unknownPINAttempts},
+			wantPIN: 3,
+			wantPUK: 10,
+		},
+		{
+			name:    "all bits set attempts",
+			initial: SIMInfo{PINRetries: 3, PUKRetries: 10},
+			pin:     mbimproto.PINInfo{Type: mbimproto.PINTypePUK1, RemainingAttempts: math.MaxUint32},
+			wantPIN: 3,
+			wantPUK: 10,
+		},
+		{
+			name:    "attempts saturate to uint8",
+			pin:     mbimproto.PINInfo{Type: mbimproto.PINTypePIN1, RemainingAttempts: math.MaxUint8 + 1},
+			wantPIN: math.MaxUint8,
+		},
+		{
+			name:    "unrelated PIN type",
+			initial: SIMInfo{PINRetries: 3, PUKRetries: 10},
+			pin:     mbimproto.PINInfo{Type: mbimproto.PINTypePIN2, RemainingAttempts: 2},
+			wantPIN: 3,
+			wantPUK: 10,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			info := tt.initial
+			applyPINRetries(&info, tt.pin)
+			if info.PINRetries != tt.wantPIN {
+				t.Errorf("PIN retries = %d, want %d", info.PINRetries, tt.wantPIN)
+			}
+			if info.PUKRetries != tt.wantPUK {
+				t.Errorf("PUK retries = %d, want %d", info.PUKRetries, tt.wantPUK)
+			}
+		})
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/damonto/wwan-go/modem/contract"
 	"github.com/damonto/wwan-go/modem/sms"
 	"github.com/damonto/wwan-go/qcom"
 )
@@ -186,7 +187,7 @@ func (b *Backend) WatchMessages(ctx context.Context) (<-chan Result[Message], er
 		assembler := sms.Assembler{}
 		for raw := range incoming {
 			if raw.ReadError != nil {
-				sendStreamResult(ctx, out, Result[Message]{Err: raw.ReadError})
+				contract.SendStreamResult(ctx, out, Result[Message]{Err: raw.ReadError})
 				return
 			}
 			if raw.Format != qcom.WMSMessageFormatGWPointToPoint {
@@ -213,7 +214,7 @@ func (b *Backend) WatchMessages(ctx context.Context) (<-chan Result[Message], er
 				if raw.Stored {
 					decodeErr.Ref = storedMessageRef(raw.Reference)
 				}
-				if !sendStreamResult(ctx, out, Result[Message]{Err: decodeErr}) {
+				if !contract.SendStreamResult(ctx, out, Result[Message]{Err: decodeErr}) {
 					return
 				}
 				continue
@@ -227,12 +228,12 @@ func (b *Backend) WatchMessages(ctx context.Context) (<-chan Result[Message], er
 			if needsACK {
 				ack.Success = true
 				if err := b.client.WMSAcknowledge(ctx, ack); err != nil {
-					sendStreamResult(ctx, out, Result[Message]{Err: err})
+					contract.SendStreamResult(ctx, out, Result[Message]{Err: err})
 					return
 				}
 			}
 			message, complete := assembler.Add(part)
-			if complete && !sendStreamResult(ctx, out, Result[Message]{Value: message}) {
+			if complete && !contract.SendStreamResult(ctx, out, Result[Message]{Value: message}) {
 				return
 			}
 		}

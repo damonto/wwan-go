@@ -108,3 +108,45 @@ func pinOperationError(result mbimproto.PINInfo, err error) error {
 	}
 	return &contract.PINOperationError{Status: status, Reason: reason, Cause: err}
 }
+
+const unknownPINAttempts = 0x00ffffff
+
+func applyPINRetries(info *SIMInfo, pin mbimproto.PINInfo) {
+	// MBIM 1.0 specifies 0x00ffffff for an unknown value, while common
+	// implementations also use an all-bits-set uint32.
+	if pin.RemainingAttempts == unknownPINAttempts || pin.RemainingAttempts == math.MaxUint32 {
+		return
+	}
+
+	retries := uint8(min(pin.RemainingAttempts, math.MaxUint8))
+	switch pin.Type {
+	case mbimproto.PINTypePIN1:
+		info.PINRetries = retries
+	case mbimproto.PINTypePUK1:
+		info.PUKRetries = retries
+	}
+}
+
+func (b *Backend) SendPIN(ctx context.Context, pin string) error {
+	result, err := b.client.SetPIN(ctx, mbimproto.PINTypePIN1, mbimproto.PINOperationEnter, pin, "")
+	return pinOperationError(result, err)
+}
+
+func (b *Backend) SendPUK(ctx context.Context, puk, newPIN string) error {
+	result, err := b.client.SetPIN(ctx, mbimproto.PINTypePUK1, mbimproto.PINOperationEnter, puk, newPIN)
+	return pinOperationError(result, err)
+}
+
+func (b *Backend) EnablePIN(ctx context.Context, pin string, enabled bool) error {
+	operation := mbimproto.PINOperationDisable
+	if enabled {
+		operation = mbimproto.PINOperationEnable
+	}
+	result, err := b.client.SetPIN(ctx, mbimproto.PINTypePIN1, operation, pin, "")
+	return pinOperationError(result, err)
+}
+
+func (b *Backend) ChangePIN(ctx context.Context, oldPIN, newPIN string) error {
+	result, err := b.client.SetPIN(ctx, mbimproto.PINTypePIN1, mbimproto.PINOperationChange, oldPIN, newPIN)
+	return pinOperationError(result, err)
+}

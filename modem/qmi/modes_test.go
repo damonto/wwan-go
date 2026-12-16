@@ -266,8 +266,8 @@ func TestBackendModesRejectsUnavailablePreference(t *testing.T) {
 	)
 
 	_, _, err := backend.Modes(t.Context())
-	if !errors.Is(err, ErrNotSupported) {
-		t.Fatalf("Modes() error = %v, want %v", err, ErrNotSupported)
+	if !errors.Is(err, ErrNotSupported) || !errors.Is(err, qcom.QMIErrorNotSupported) {
+		t.Fatalf("Modes() error = %v, want both ErrNotSupported and the QMI error", err)
 	}
 }
 

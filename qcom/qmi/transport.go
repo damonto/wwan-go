@@ -7,12 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/internal/transport"
 )
 
 type QMUXHeader struct {
@@ -75,7 +75,7 @@ type transportLease struct {
 type transportCore struct {
 	conn Conn
 
-	writeGate     chan struct{}
+	writeGate     transport.WriteGate
 	readOnce      sync.Once
 	mu            sync.Mutex
 	pending       map[messageKey]chan responseResult
@@ -108,7 +108,7 @@ func New(conn Conn) *Transport {
 func newTransportCore(conn Conn) *transportCore {
 	return &transportCore{
 		conn:          conn,
-		writeGate:     newWriteGate(),
+		writeGate:     transport.NewWriteGate(),
 		pending:       make(map[messageKey]chan responseResult),
 		pendingOwners: make(map[messageKey]*transportLease),
 		subs:          make(map[uint64]*subscription),
@@ -157,7 +157,7 @@ func (t *Transport) closeLease() {
 		ch <- responseResult{err: err}
 	}
 	for _, sub := range subs {
-		sub.stop()
+		sub.queue.Stop()
 	}
 }
 
@@ -188,7 +188,7 @@ func (t *Transport) Dispatch(ctx context.Context, req qcom.Request) (func() (qco
 		return nil, err
 	}
 
-	waitCtx, cancel := requestContext(ctx, req.Timeout)
+	waitCtx, cancel := transport.RequestContext(ctx, req.Timeout)
 
 	key := messageKey{
 		service: qcom.ServiceControl,
@@ -206,22 +206,15 @@ func (t *Transport) Dispatch(ctx context.Context, req qcom.Request) (func() (qco
 	}
 	t.startReader()
 
-	if err := acquireWrite(waitCtx, t.writeGate); err != nil {
+	if err := t.writeGate.Acquire(waitCtx); err != nil {
 		t.removePending(key)
 		cancel()
 		return nil, err
 	}
-	if err := waitCtx.Err(); err != nil {
-		releaseWrite(t.writeGate)
-		t.removePending(key)
-		cancel()
-		return nil, err
-	}
-
 	deadline, hasDeadline := waitCtx.Deadline()
 	if hasDeadline {
 		if err := t.conn.SetWriteDeadline(deadline); err != nil {
-			releaseWrite(t.writeGate)
+			t.writeGate.Release()
 			t.removePending(key)
 			cancel()
 			return nil, fmt.Errorf("setting QMI write deadline: %w", err)
@@ -240,7 +233,7 @@ func (t *Transport) Dispatch(ctx context.Context, req qcom.Request) (func() (qco
 	}
 	// A stale deadline would incorrectly fail the next writer sharing this core.
 	_ = t.conn.SetWriteDeadline(time.Time{})
-	releaseWrite(t.writeGate)
+	t.writeGate.Release()
 	if writeErr != nil {
 		if !t.expirePending(key, result) {
 			outcome := <-result
@@ -251,7 +244,7 @@ func (t *Transport) Dispatch(ctx context.Context, req qcom.Request) (func() (qco
 		}
 		ctxErr := waitCtx.Err()
 		cancel()
-		if ctxErr != nil && writeInterruptedByContext(writeErr) && (written == 0 || written == len(packet)) {
+		if ctxErr != nil && transport.WriteInterruptedByContext(writeErr) && (written == 0 || written == len(packet)) {
 			if written == len(packet) && isClientIDAllocation(req) {
 				return nil, t.failUncertainClientIDAllocation(ctxErr)
 			}
@@ -292,12 +285,6 @@ func isClientIDAllocation(req qcom.Request) bool {
 	return req.Service == qcom.ServiceControl && req.MessageID == qcom.MessageAllocateClientID
 }
 
-func writeInterruptedByContext(err error) bool {
-	return errors.Is(err, context.Canceled) ||
-		errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, os.ErrDeadlineExceeded)
-}
-
 func (t *Transport) failUncertainClientIDAllocation(err error) error {
 	terminalErr := &TransportError{Err: fmt.Errorf("completing QMI client ID allocation: result unknown: %w", err)}
 	t.fail(terminalErr)
@@ -328,17 +315,17 @@ func (t *Transport) Indications(ctx context.Context, service qcom.ServiceType, c
 	t.mu.Lock()
 	if t.lease != nil && t.lease.closed.Load() {
 		t.mu.Unlock()
-		sub.stop()
+		sub.queue.Stop()
 		return nil, errors.New("QMI transport lease is closed")
 	}
 	if t.terminalErr != nil {
 		t.mu.Unlock()
-		sub.stop()
+		sub.queue.Stop()
 		return nil, t.terminalErr
 	}
 	if t.closed {
 		t.mu.Unlock()
-		sub.stop()
+		sub.queue.Stop()
 		return nil, errors.New("QMI transport is closed")
 	}
 	t.nextSub++
@@ -348,7 +335,7 @@ func (t *Transport) Indications(ctx context.Context, service qcom.ServiceType, c
 
 	t.startReader()
 	go t.removeFinishedSubscription(idn, sub)
-	return sub.ch, nil
+	return sub.queue.Indications(), nil
 }
 
 type messageKey struct {
@@ -367,16 +354,8 @@ type subscription struct {
 	service qcom.ServiceType
 	client  uint8
 	message qcom.MessageID
-	ch      chan qcom.Indication
-	notify  chan struct{}
-	done    chan struct{}
-	cancel  context.CancelFunc
 	owner   *transportLease
-
-	stopOnce sync.Once
-	mu       sync.Mutex
-	queue    []qcom.Indication
-	stopped  bool
+	queue   *transport.Queue
 }
 
 func newSubscription(
@@ -385,112 +364,12 @@ func newSubscription(
 	clientID uint8,
 	message qcom.MessageID,
 ) *subscription {
-	subCtx, cancel := context.WithCancel(ctx)
-	sub := &subscription{
+	return &subscription{
 		service: service,
 		client:  clientID,
 		message: message,
-		ch:      make(chan qcom.Indication, 16),
-		notify:  make(chan struct{}, 1),
-		done:    make(chan struct{}),
-		cancel:  cancel,
+		queue:   transport.NewQueue(ctx),
 	}
-	go sub.run(subCtx)
-	return sub
-}
-
-func (s *subscription) run(ctx context.Context) {
-	defer close(s.done)
-	defer close(s.ch)
-
-	for {
-		if ind, ok := s.next(); ok {
-			select {
-			case s.ch <- ind:
-			case <-ctx.Done():
-				s.flushBuffered(ind)
-				return
-			}
-			continue
-		}
-
-		select {
-		case <-s.notify:
-		case <-ctx.Done():
-			s.flushBuffered()
-			return
-		}
-	}
-}
-
-func (s *subscription) flushBuffered(first ...qcom.Indication) {
-	for _, ind := range first {
-		select {
-		case s.ch <- ind:
-		default:
-			return
-		}
-	}
-	for {
-		ind, ok := s.next()
-		if !ok {
-			return
-		}
-		select {
-		case s.ch <- ind:
-		default:
-			return
-		}
-	}
-}
-
-func (s *subscription) next() (qcom.Indication, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.queue) == 0 {
-		return qcom.Indication{}, false
-	}
-
-	ind := s.queue[0]
-	s.queue[0] = qcom.Indication{}
-	s.queue = s.queue[1:]
-	if len(s.queue) == 0 {
-		s.queue = nil
-	}
-	return ind, true
-}
-
-func (s *subscription) enqueue(ind qcom.Indication) {
-	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		return
-	}
-	s.queue = append(s.queue, ind)
-	s.mu.Unlock()
-
-	select {
-	case s.notify <- struct{}{}:
-	default:
-	}
-}
-
-func (s *subscription) stop() {
-	s.stopOnce.Do(func() {
-		s.mu.Lock()
-		s.stopped = true
-		s.mu.Unlock()
-		s.cancel()
-	})
-	<-s.done
-}
-
-func requestContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	deadline, ok := qcom.RequestDeadline(ctx, timeout)
-	if !ok {
-		return ctx, func() {}
-	}
-	return context.WithDeadline(ctx, deadline)
 }
 
 func (t *Transport) addPending(key messageKey, ch chan responseResult) error {
@@ -532,7 +411,7 @@ func (t *Transport) expirePending(key messageKey, ch chan responseResult) bool {
 }
 
 func (t *Transport) removeFinishedSubscription(id uint64, sub *subscription) {
-	<-sub.done
+	<-sub.queue.Done()
 	t.mu.Lock()
 	if t.subs[id] == sub {
 		delete(t.subs, id)
@@ -546,7 +425,7 @@ func (t *Transport) removeSubscription(id uint64) {
 	delete(t.subs, id)
 	t.mu.Unlock()
 	if sub != nil {
-		sub.stop()
+		sub.queue.Stop()
 	}
 }
 
@@ -609,7 +488,7 @@ func (t *Transport) deliverIndication(ind qcom.Indication) {
 	t.mu.Unlock()
 
 	for _, sub := range subs {
-		sub.enqueue(ind)
+		sub.queue.Enqueue(ind)
 	}
 }
 
@@ -632,7 +511,7 @@ func (t *Transport) fail(err error) {
 		ch <- responseResult{err: err}
 	}
 	for _, sub := range subs {
-		sub.stop()
+		sub.queue.Stop()
 	}
 }
 
@@ -711,25 +590,6 @@ func validateRequest(req qcom.Request) error {
 		return fmt.Errorf("QMI control transaction ID %d exceeds limit 255", req.TransactionID)
 	}
 	return nil
-}
-
-func newWriteGate() chan struct{} {
-	gate := make(chan struct{}, 1)
-	gate <- struct{}{}
-	return gate
-}
-
-func acquireWrite(ctx context.Context, gate <-chan struct{}) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-gate:
-		return nil
-	}
-}
-
-func releaseWrite(gate chan<- struct{}) {
-	gate <- struct{}{}
 }
 
 func writeFull(w io.Writer, p []byte) (int, error) {

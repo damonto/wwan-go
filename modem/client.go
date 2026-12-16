@@ -25,10 +25,8 @@ type clientOpeners struct {
 // client. Direct clients share the process-wide transport but own their QMI
 // service client IDs.
 func (m *Modem) QMIClient(ctx context.Context, slot uint8) (*qcom.Client, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if m.closed || m.backend == nil {
-		return nil, ErrClosed
+	if _, err := m.currentBackend(); err != nil {
+		return nil, err
 	}
 	if m.port.Type != PortQMI {
 		return nil, fmt.Errorf("opening QMI client: modem protocol is %s", m.port.Protocol())
@@ -36,6 +34,8 @@ func (m *Modem) QMIClient(ctx context.Context, slot uint8) (*qcom.Client, error)
 	if m.access != AccessProxy && m.access != AccessDirect {
 		return nil, unresolvedAccessError("QMI")
 	}
+	ctx, cancel := withLifetime(ctx, m.lifetime)
+	defer cancel()
 	return m.clients.openQMI(ctx, clientOpenConfig{
 		device: m.port.Path,
 		access: m.access,
@@ -47,10 +47,8 @@ func (m *Modem) QMIClient(ctx context.Context, slot uint8) (*qcom.Client, error)
 // resolved device and access method. The caller must close the returned
 // client. Direct clients share the process-wide MBIM dispatcher.
 func (m *Modem) MBIMClient(ctx context.Context, slot uint8) (*mbimproto.Client, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if m.closed || m.backend == nil {
-		return nil, ErrClosed
+	if _, err := m.currentBackend(); err != nil {
+		return nil, err
 	}
 	if m.port.Type != PortMBIM {
 		return nil, fmt.Errorf("opening MBIM client: modem protocol is %s", m.port.Protocol())
@@ -58,6 +56,8 @@ func (m *Modem) MBIMClient(ctx context.Context, slot uint8) (*mbimproto.Client, 
 	if m.access != AccessProxy && m.access != AccessDirect {
 		return nil, unresolvedAccessError("MBIM")
 	}
+	ctx, cancel := withLifetime(ctx, m.lifetime)
+	defer cancel()
 	return m.clients.openMBIM(ctx, clientOpenConfig{
 		device: m.port.Path,
 		access: m.access,

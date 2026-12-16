@@ -1,6 +1,9 @@
 package qmi
 
 import (
+	"net"
+	"net/netip"
+	"reflect"
 	"testing"
 
 	"github.com/damonto/wwan-go/qcom"
@@ -72,6 +75,91 @@ func TestPDNConfigUsesDiscoveredDataPort(t *testing.T) {
 			}
 			if cfg.APN != "internet" || cfg.ProfileIndex != 7 || cfg.IPPreference != qcom.WDSIPPreferenceIPv4 {
 				t.Errorf("PDN config = %#v, want APN/profile/IP preference preserved", cfg)
+			}
+		})
+	}
+}
+
+func TestNetworkConfig(t *testing.T) {
+	tests := []struct {
+		name string
+		info qcom.PDNInfo
+		want NetworkConfig
+	}{
+		{
+			name: "dual stack",
+			info: qcom.PDNInfo{
+				LocalIPv4: net.ParseIP("192.0.2.2"), IPv4SubnetMask: net.IPv4(255, 255, 255, 0),
+				IPv4Gateway: net.ParseIP("192.0.2.1"), LocalIPv6: net.ParseIP("2001:db8::2"),
+				IPv6PrefixLength: 64, IPv6Gateway: net.ParseIP("2001:db8::1"),
+				DNS: []net.IP{net.ParseIP("1.1.1.1"), net.ParseIP("2001:4860:4860::8888")}, MTU: 1500,
+			},
+			want: NetworkConfig{Interface: "wwan0", Addresses: []netip.Prefix{
+				netip.MustParsePrefix("192.0.2.2/24"), netip.MustParsePrefix("2001:db8::2/64"),
+			}, Gateways: []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("2001:db8::1")},
+				DNS: []netip.Addr{netip.MustParseAddr("1.1.1.1"), netip.MustParseAddr("2001:4860:4860::8888")}, MTU: 1500},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := networkConfig("wwan0", tt.info); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("networkConfig() = %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestIPPreferences(t *testing.T) {
+	tests := []struct {
+		name   string
+		family IPFamily
+		want   []qcom.WDSIPPreference
+	}{
+		{name: "default", family: IPFamilyUnknown, want: []qcom.WDSIPPreference{qcom.WDSIPPreferenceDefault}},
+		{name: "IPv4", family: IPFamilyIPv4, want: []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4}},
+		{name: "IPv6", family: IPFamilyIPv6, want: []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv6}},
+		{name: "dual stack", family: IPFamilyIPv4v6, want: []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4, qcom.WDSIPPreferenceIPv6}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ipPreferences(tt.family); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("ipPreferences() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMergeNetworkConfigs(t *testing.T) {
+	tests := []struct {
+		name  string
+		infos []qcom.PDNInfo
+		want  NetworkConfig
+	}{
+		{
+			name: "combines families and uses the smaller MTU",
+			infos: []qcom.PDNInfo{
+				{
+					LocalIPv4: net.ParseIP("192.0.2.2"), IPv4SubnetMask: net.IPv4(255, 255, 255, 0),
+					IPv4Gateway: net.ParseIP("192.0.2.1"), DNS: []net.IP{net.ParseIP("1.1.1.1")}, MTU: 1500,
+				},
+				{
+					LocalIPv6: net.ParseIP("2001:db8::2"), IPv6PrefixLength: 64,
+					IPv6Gateway: net.ParseIP("2001:db8::1"), DNS: []net.IP{net.ParseIP("1.1.1.1"), net.ParseIP("2001:4860:4860::8888")}, MTU: 1420,
+				},
+			},
+			want: NetworkConfig{
+				Interface: "wwan0",
+				Addresses: []netip.Prefix{netip.MustParsePrefix("192.0.2.2/24"), netip.MustParsePrefix("2001:db8::2/64")},
+				Gateways:  []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("2001:db8::1")},
+				DNS:       []netip.Addr{netip.MustParseAddr("1.1.1.1"), netip.MustParseAddr("2001:4860:4860::8888")},
+				MTU:       1420,
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := mergeNetworkConfigs("wwan0", tt.infos); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("mergeNetworkConfigs() = %#v, want %#v", got, tt.want)
 			}
 		})
 	}

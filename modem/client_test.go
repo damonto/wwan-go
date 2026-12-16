@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	mbimproto "github.com/damonto/wwan-go/mbim"
 	"github.com/damonto/wwan-go/qcom"
@@ -147,6 +148,56 @@ func TestModemProtocolClientPropagatesOpenError(t *testing.T) {
 			m := newModem(Port{Type: tt.portType, Path: "/dev/cdc-wdm0"}, AccessDirect, unsupportedBackend{})
 			if err := tt.run(m); !errors.Is(err, openErr) {
 				t.Fatalf("client open error = %v, want %v", err, openErr)
+			}
+		})
+	}
+}
+
+func TestCloseDuringProtocolClientOpen(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		port PortType
+	}{
+		{name: "QMI", port: PortQMI},
+		{name: "MBIM", port: PortMBIM},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newModem(Port{Type: tt.port, Path: "/dev/test"}, AccessDirect, unsupportedBackend{})
+			started := make(chan struct{})
+			wait := func(ctx context.Context) error {
+				close(started)
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			m.clients.openQMI = func(ctx context.Context, _ clientOpenConfig) (*qcom.Client, error) {
+				return nil, wait(ctx)
+			}
+			m.clients.openMBIM = func(ctx context.Context, _ clientOpenConfig) (*mbimproto.Client, error) {
+				return nil, wait(ctx)
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			result := make(chan error, 1)
+			go func() {
+				if tt.port == PortQMI {
+					_, err := m.QMIClient(ctx, 1)
+					result <- err
+				} else {
+					_, err := m.MBIMClient(ctx, 1)
+					result <- err
+				}
+			}()
+			select {
+			case <-started:
+			case err := <-result:
+				t.Fatalf("client open did not reach dialer: %v", err)
+			}
+			if err := m.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-result; !errors.Is(err, context.Canceled) && !errors.Is(err, ErrClosed) {
+				t.Fatalf("open error = %v, want cancellation on modem close", err)
 			}
 		})
 	}

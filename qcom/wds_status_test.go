@@ -3,9 +3,11 @@ package qcom
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"net"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/damonto/wwan-go/qcom/tlv"
@@ -321,4 +323,83 @@ func (t *wdsStatusIndicationTransport) waitCalls(tb testing.TB, want int) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	tb.Fatalf("Do() calls = %d, want at least %d", t.callCount(), want)
+}
+
+type blockingWDSRegistration struct {
+	wdsStatusIndicationTransport
+	started chan struct{}
+}
+
+func (t *blockingWDSRegistration) Do(ctx context.Context, req Request) (Response, error) {
+	if req.MessageID != MessageWDSIndicationRegister {
+		return Response{}, errors.New("unexpected WDS request")
+	}
+	close(t.started)
+	<-ctx.Done()
+	return Response{}, ctx.Err()
+}
+
+func TestPDNSessionCloseCancelsWatchSetup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		transport := &blockingWDSRegistration{started: make(chan struct{})}
+		s := &PDNSession{client: &Client{transport: transport, slot: 1}, wdsClientReady: true, wdsClientID: 7, done: make(chan struct{})}
+		result := make(chan error, 1)
+		go func() {
+			_, err := s.WatchStatus(t.Context())
+			result <- err
+		}()
+		<-transport.started
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-result; !errors.Is(err, context.Canceled) {
+			t.Fatalf("watch setup: %v", err)
+		}
+	})
+}
+
+func TestPDNSessionCloseWithActiveWatch(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		ownsID bool
+		want   MessageID
+	}{
+		{name: "dedicated client is released", ownsID: true, want: MessageReleaseClientID},
+		{name: "transport client is deregistered", want: MessageWDSIndicationRegister},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			transport := &wdsStatusIndicationTransport{fakeTransport: fakeTransport{t: t, calls: []transportCall{
+				{resp: successResponse(MessageWDSIndicationRegister)},
+				{resp: successResponse(MessageWDSGetPacketServiceStatus, tlv.Bytes(0x01, []byte{byte(WDSConnectionStatusDisconnected)}))},
+				{check: func(req Request) {
+					if req.MessageID != tt.want {
+						t.Fatalf("cleanup message = %x, want %x", req.MessageID, tt.want)
+					}
+					if tt.ownsID {
+						assertTLV(t, req.TLVs, 0x01, []byte{byte(ServiceWDS), 7})
+					} else {
+						assertTLV(t, req.TLVs, 0x11, []byte{1})
+						assertTLV(t, req.TLVs, 0x12, []byte{0})
+					}
+				}, resp: successResponse(tt.want)},
+			}}}
+			s := &PDNSession{client: &Client{transport: transport, slot: 1}, wdsClientID: 7, wdsClientReady: true, releaseWDSClient: tt.ownsID, done: make(chan struct{})}
+			events, err := s.WatchStatus(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := <-events; !ok {
+				t.Fatal("no initial status")
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := <-events; ok {
+				t.Fatal("unexpected event after close")
+			}
+			if transport.callCount() != 3 {
+				t.Fatalf("got %d requests, want 3", transport.callCount())
+			}
+		})
+	}
 }

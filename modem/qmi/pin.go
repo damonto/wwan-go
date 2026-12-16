@@ -113,3 +113,39 @@ func pinOperationError(result qcom.PINOperationResult, err error) error {
 	}
 	return &contract.PINOperationError{Status: status, Reason: reason, Cause: err}
 }
+
+func (b *Backend) SendPIN(ctx context.Context, pin string) error {
+	id, err := b.simPINID(ctx)
+	if err != nil {
+		return err
+	}
+	result, err := b.client.VerifyPIN(ctx, qcom.PINVerifyRequest{Session: qcom.SessionPrimaryGWProvisioning, ID: id, PIN: pin})
+	return pinOperationError(result, err)
+}
+
+func (b *Backend) SendPUK(ctx context.Context, puk, newPIN string) error {
+	id, err := b.simPINID(ctx)
+	if err != nil {
+		return err
+	}
+	result, err := b.client.UnblockPIN(ctx, qcom.PINUnblockRequest{Session: qcom.SessionPrimaryGWProvisioning, ID: id, PUK: puk, NewPIN: newPIN})
+	return pinOperationError(result, err)
+}
+
+func (b *Backend) EnablePIN(ctx context.Context, pin string, enabled bool) error {
+	id, err := b.simPINID(ctx)
+	if err != nil {
+		return err
+	}
+	result, err := b.client.SetPINProtection(ctx, qcom.PINProtectionRequest{Session: qcom.SessionPrimaryGWProvisioning, ID: id, PIN: pin, Enable: enabled})
+	return pinOperationError(result, err)
+}
+
+func (b *Backend) ChangePIN(ctx context.Context, oldPIN, newPIN string) error {
+	id, err := b.simPINID(ctx)
+	if err != nil {
+		return err
+	}
+	result, err := b.client.ChangePIN(ctx, qcom.PINChangeRequest{Session: qcom.SessionPrimaryGWProvisioning, ID: id, OldPIN: oldPIN, NewPIN: newPIN})
+	return pinOperationError(result, err)
+}

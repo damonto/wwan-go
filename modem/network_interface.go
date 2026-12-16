@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-
-	"github.com/damonto/wwan-go/modem/contract"
 )
 
 func selectNetworkPort(ctx context.Context, controlPort, requested string) (Port, error) {
@@ -91,8 +89,4 @@ func isQCOMSoCNetworkPort(port Port) bool {
 	default:
 		return false
 	}
-}
-
-func cloneNetworkConfig(config NetworkConfig) NetworkConfig {
-	return contract.CloneNetworkConfig(config)
 }

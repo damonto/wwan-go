@@ -46,7 +46,7 @@ func TestInternetAndIMSShareSessionIDs(t *testing.T) {
 			connectInternet := func() {
 				t.Helper()
 				requested := uint32(0)
-				id, err := backend.reserveInternetSession(ctx, client, &requested)
+				id, err := backend.reserveSession(ctx, client, &requested, internetSession)
 				if err != nil || id != 0 {
 					t.Fatalf("Internet acquired (%d, %v), want (0, nil)", id, err)
 				}
@@ -67,7 +67,7 @@ func TestInternetAndIMSShareSessionIDs(t *testing.T) {
 			if !slices.Equal(client.disconnected, []uint32{0}) {
 				t.Fatalf("startup disconnected %v, want only stale Internet ID 0", client.disconnected)
 			}
-			id, err := backend.reserveInternetSession(ctx, client, nil)
+			id, err := backend.reserveSession(ctx, client, nil, internetSession)
 			if err != nil || id != 2 {
 				t.Fatalf("second Internet session acquired (%d, %v), want (2, nil)", id, err)
 			}
@@ -77,7 +77,7 @@ func TestInternetAndIMSShareSessionIDs(t *testing.T) {
 			if err := ims.Close(); err != nil {
 				t.Fatal(err)
 			}
-			id, err = backend.reserveInternetSession(ctx, client, nil)
+			id, err = backend.reserveSession(ctx, client, nil, internetSession)
 			if err != nil || id != 1 {
 				t.Fatalf("Internet after IMS close acquired (%d, %v), want (1, nil)", id, err)
 			}
@@ -130,14 +130,14 @@ func TestIMSReservationCancellationClosesActivatedSession(t *testing.T) {
 		t.Fatalf("canceled open error = %v with %d close calls", err, closes)
 	}
 	requested := uint32(1)
-	if _, err := backend.reserveInternetSession(t.Context(), client, &requested); err == nil {
+	if _, err := backend.reserveSession(t.Context(), client, &requested, internetSession); err == nil {
 		t.Fatal("Internet reused an IMS ID that remained active after a failed close")
 	}
 	if len(client.disconnected) != 0 {
 		t.Fatalf("Internet cleanup disconnected sessions %v", client.disconnected)
 	}
 	delete(client.states, requested)
-	id, err := backend.reserveInternetSession(t.Context(), client, &requested)
+	id, err := backend.reserveSession(t.Context(), client, &requested, internetSession)
 	if err != nil || id != requested {
 		t.Fatalf("Internet after canceled IMS acquired (%d, %v), want (1, nil)", id, err)
 	}
@@ -174,7 +174,7 @@ func TestBackendCloseCancelsIMSOpen(t *testing.T) {
 	}
 
 	requested := uint32(1)
-	if _, err := backend.reserveInternetSession(ctx, client, &requested); err == nil {
+	if _, err := backend.reserveSession(ctx, client, &requested, internetSession); err == nil {
 		t.Fatal("Internet reused the ID of an IMS session still activating")
 	}
 	if err := backend.Close(); err != nil {

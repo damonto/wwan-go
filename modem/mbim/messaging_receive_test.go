@@ -113,7 +113,7 @@ func TestWatchMessagesContinuesAfterMalformedPDU(t *testing.T) {
 					record.MessageIndex = 0
 					data = messagingReadPayload([]mbimproto.SMSPDURecord{record})
 				}
-				if err := modem.write(messagingIndication(cid, data)); err != nil {
+				if err := modem.write(testIndication(mbimproto.ServiceSMS, cid, data)); err != nil {
 					t.Fatalf("emit indication: %v", err)
 				}
 				select {
@@ -256,6 +256,9 @@ func (m *messagingTestModem) serve() error {
 			data = make([]byte, 8)
 		case service == mbimproto.ServiceBasicConnect && cid == mbimproto.CIDDeviceServiceSubscribeList:
 			data = request[48:]
+		case service == mbimproto.ServiceBasicConnect && cid == mbimproto.CIDSignalState:
+			data = make([]byte, 20)
+			binary.LittleEndian.PutUint32(data, 99) // RSSI unknown.
 		case service == mbimproto.ServiceSMS && cid == mbimproto.CIDSMSRead:
 			if len(request) < 60 {
 				return errors.New("truncated SMS read request")
@@ -298,12 +301,12 @@ func messagingResponse(request []byte, status mbimproto.Status, data []byte) []b
 	return append(response, data...)
 }
 
-func messagingIndication(cid uint32, data []byte) []byte {
+func testIndication(service [16]byte, cid uint32, data []byte) []byte {
 	frame := make([]byte, 44)
 	binary.LittleEndian.PutUint32(frame, uint32(mbimproto.MessageTypeIndicateStatus))
 	binary.LittleEndian.PutUint32(frame[4:8], uint32(len(frame)+len(data)))
 	binary.LittleEndian.PutUint32(frame[12:16], 1)
-	copy(frame[20:36], mbimproto.ServiceSMS[:])
+	copy(frame[20:36], service[:])
 	binary.LittleEndian.PutUint32(frame[36:40], cid)
 	binary.LittleEndian.PutUint32(frame[40:44], uint32(len(data)))
 	return append(frame, data...)

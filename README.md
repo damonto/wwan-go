@@ -141,6 +141,18 @@ func main() {
 }
 ```
 
+### Data session lifetime
+
+`Modem.Connect` returns a bearer owned by the modem. Use
+`Bearer.Disconnect(ctx)` to request disconnection. If it fails and the bearer
+is still listed by `Modem.Bearer(id)`, you can retry. `Bearer.Close()` cancels
+pending commands and watches and releases local ownership even if the modem
+rejects the disconnect. Repeated calls return the same close result.
+
+`Modem.Close()` cancels pending connections and watches and waits for late
+activations to be rolled back before closing the backend. Clients returned by
+`Modem.QMIClient` and `Modem.MBIMClient` remain independently owned.
+
 For an opened MBIM modem, use `Modem.OpenMBIMIMSPDN` to create a caller-owned
 IMS data session. Internet bearers and IMS sessions allocate IDs through the
 same backend. An unspecified IMS ID selects an available nonzero ID for its
@@ -231,6 +243,12 @@ Use `qmi.Open` to create a QMI transport, then `qcom.NewClient` to expose UIM, C
 The client lazily allocates one client ID for each QMI service it uses and reuses that ID until `Close`.
 Always close the client so its cached service client IDs are explicitly released through `qmi-proxy`.
 Long-running PDN and IMS sessions own additional client IDs and must also be closed independently.
+
+Use `PDNSession.CloseContext(ctx)` to let the caller cancel the WDS Stop
+Network request. The session still closes locally and attempts to release
+its client ID within the cleanup timeout. Cancellation can leave the remote
+state uncertain. `PDNSession.Close()` uses the same cleanup timeout without
+caller cancellation.
 
 ```go
 package main
