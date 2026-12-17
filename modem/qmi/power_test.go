@@ -3,23 +3,23 @@ package qmi
 import (
 	"testing"
 
-	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/dms"
 )
 
 func TestPowerState(t *testing.T) {
 	tests := []struct {
 		name string
-		mode qcom.DMSOperatingMode
+		mode dms.OperatingMode
 		want PowerState
 	}{
-		{name: "online", mode: qcom.DMSOperatingModeOnline, want: PowerStateOn},
-		{name: "low power", mode: qcom.DMSOperatingModeLowPower, want: PowerStateLow},
-		{name: "persistent low power", mode: qcom.DMSOperatingModePersistentLowPower, want: PowerStateLow},
-		{name: "mode-only low power", mode: qcom.DMSOperatingModeModeOnlyLowPower, want: PowerStateLow},
-		{name: "offline", mode: qcom.DMSOperatingModeOffline, want: PowerStateOff},
-		{name: "shutting down", mode: qcom.DMSOperatingModeShuttingDown, want: PowerStateOff},
-		{name: "factory test", mode: qcom.DMSOperatingModeFactoryTest, want: PowerStateUnknown},
-		{name: "resetting", mode: qcom.DMSOperatingModeResetting, want: PowerStateUnknown},
+		{name: "online", mode: dms.OpModeOnline, want: PowerStateOn},
+		{name: "low power", mode: dms.OpModeLowPower, want: PowerStateLow},
+		{name: "persistent low power", mode: dms.OpModePersistentLowPower, want: PowerStateLow},
+		{name: "mode-only low power", mode: dms.OpModeModeOnlyLowPower, want: PowerStateLow},
+		{name: "offline", mode: dms.OpModeOffline, want: PowerStateOff},
+		{name: "shutting down", mode: dms.OpModeShuttingDown, want: PowerStateOff},
+		{name: "factory test", mode: dms.OpModeFactoryTestMode, want: PowerStateUnknown},
+		{name: "resetting", mode: dms.OpModeResetting, want: PowerStateUnknown},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -33,38 +33,35 @@ func TestPowerState(t *testing.T) {
 func TestPowerStateFromInfo(t *testing.T) {
 	tests := []struct {
 		name string
-		info qcom.DMSGetOperatingModeResponse
+		info dms.GetOperatingModeResponse
 		want PowerState
 	}{
 		{
 			name: "online",
-			info: qcom.DMSGetOperatingModeResponse{Mode: qcom.DMSOperatingModeOnline},
+			info: dms.GetOperatingModeResponse{OperatingMode: dms.OpModeOnline},
 			want: PowerStateOn,
 		},
 		{
 			name: "hardware restriction overrides online",
-			info: qcom.DMSGetOperatingModeResponse{
-				Mode:                    qcom.DMSOperatingModeOnline,
-				HardwareRestricted:      true,
-				HardwareRestrictedKnown: true,
+			info: dms.GetOperatingModeResponse{
+				OperatingMode:          dms.OpModeOnline,
+				HardwareControlledMode: new(uint8(1)),
 			},
 			want: PowerStateLow,
 		},
 		{
 			name: "hardware restriction preserves offline",
-			info: qcom.DMSGetOperatingModeResponse{
-				Mode:                    qcom.DMSOperatingModeOffline,
-				HardwareRestricted:      true,
-				HardwareRestrictedKnown: true,
+			info: dms.GetOperatingModeResponse{
+				OperatingMode:          dms.OpModeOffline,
+				HardwareControlledMode: new(uint8(1)),
 			},
 			want: PowerStateOff,
 		},
 		{
 			name: "hardware restriction resolves unknown mode as radio off",
-			info: qcom.DMSGetOperatingModeResponse{
-				Mode:                    qcom.DMSOperatingModeResetting,
-				HardwareRestricted:      true,
-				HardwareRestrictedKnown: true,
+			info: dms.GetOperatingModeResponse{
+				OperatingMode:          dms.OpModeResetting,
+				HardwareControlledMode: new(uint8(1)),
 			},
 			want: PowerStateLow,
 		},

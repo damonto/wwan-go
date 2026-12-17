@@ -2,7 +2,6 @@ package qcom
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"net"
 	"sync"
@@ -10,84 +9,17 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/damonto/wwan-go/qcom/idl/ctl"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
 
-func TestWDSGetPacketServiceStatusRequest(t *testing.T) {
-	tests := []struct {
-		name string
-		mask WDSRuntimeSettingsMask
-		want []byte
-	}{
-		{name: "status only"},
-		{
-			name: "network configuration",
-			mask: WDSRuntimeRequestedNetworkSettings,
-			want: binary.LittleEndian.AppendUint32(nil, uint32(WDSRuntimeRequestedNetworkSettings)),
-		},
+func TestStatusRequest(t *testing.T) {
+	req, err := NewRequest(&wds.GetPktSrvcStatusRequest{IPConfigReqMask: new(uint32(1))})
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := WDSGetPacketServiceStatusRequest{ClientID: 7, TransactionID: 3, IPConfigMask: tt.mask}.Request()
-			if req.Service != ServiceWDS || req.ClientID != 7 || req.MessageID != MessageWDSGetPacketServiceStatus {
-				t.Fatalf("Request() = %+v", req)
-			}
-			value, ok := tlv.Value(req.TLVs, 0x10)
-			if len(tt.want) == 0 {
-				if ok {
-					t.Fatalf("IP configuration TLV = % X, want absent", value)
-				}
-				return
-			}
-			if !ok || string(value) != string(tt.want) {
-				t.Fatalf("IP configuration TLV = % X, want % X", value, tt.want)
-			}
-		})
-	}
-}
-
-func TestWDSIndicationRegisterRequest(t *testing.T) {
-	enabled := true
-	disabled := false
-	tests := []struct {
-		name   string
-		config WDSIndicationRegisterConfig
-		want   map[uint8][]byte
-	}{
-		{name: "empty", want: map[uint8][]byte{}},
-		{
-			name: "all supported fields",
-			config: WDSIndicationRegisterConfig{
-				SuppressPacketService: &disabled,
-				ExtendedIPConfig:      &enabled,
-				ProfileChanges:        &enabled,
-			},
-			want: map[uint8][]byte{
-				0x11: {0},
-				0x12: {1},
-				0x19: {1},
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := (WDSIndicationRegisterRequest{
-				ClientID: 7, TransactionID: 3, Timeout: 2 * time.Second, Config: tt.config,
-			}).Request()
-			if got.Service != ServiceWDS || got.ClientID != 7 || got.TransactionID != 3 ||
-				got.MessageID != MessageWDSIndicationRegister || got.Timeout != 2*time.Second {
-				t.Fatalf("Request() = %+v", got)
-			}
-			if len(got.TLVs) != len(tt.want) {
-				t.Fatalf("TLV count = %d, want %d", len(got.TLVs), len(tt.want))
-			}
-			for typ, want := range tt.want {
-				assertTLV(t, got.TLVs, typ, want)
-			}
-		})
-	}
+	assertTLV(t, req.TLVs, 0x10, []byte{1, 0, 0, 0})
 }
 
 func TestDecodeWDSPacketServiceStatus(t *testing.T) {
@@ -100,14 +32,14 @@ func TestDecodeWDSPacketServiceStatus(t *testing.T) {
 		{
 			name: "query response",
 			tlvs: tlv.TLVs{
-				tlv.Bytes(0x01, []byte{byte(WDSConnectionStatusConnected)}),
-				tlv.Bytes(0x10, []byte{byte(WDSIPFamilyPreferenceIPv4)}),
+				tlv.Bytes(0x01, []byte{byte(wds.ConnectionStatusConnected)}),
+				tlv.Bytes(0x10, []byte{byte(wds.IPFamilyPrefIPv4)}),
 				tlv.Bytes(0x11, []byte{1, 0, 168, 192}),
 				tlv.Bytes(0x16, []byte{8, 8, 8, 8}),
 				tlv.Uint(0x1A, uint32(1500)),
 			},
 			check: func(t *testing.T, status WDSPacketServiceStatus) {
-				if status.ConnectionStatus != WDSConnectionStatusConnected || status.Runtime.IPFamily != WDSIPFamilyIPv4 {
+				if status.ConnectionStatus != wds.ConnectionStatusConnected || status.Runtime.IPFamily != wds.IPFamilyIPv4 {
 					t.Fatalf("status = %+v", status)
 				}
 				if !status.Runtime.LocalIPv4.Equal(net.IPv4(192, 168, 0, 1)) || len(status.Runtime.DNS) != 1 || status.Runtime.MTU != 1500 {
@@ -119,17 +51,17 @@ func TestDecodeWDSPacketServiceStatus(t *testing.T) {
 			name:       "status indication",
 			indication: true,
 			tlvs: tlv.TLVs{
-				tlv.Bytes(0x01, []byte{byte(WDSConnectionStatusDisconnected), 1}),
+				tlv.Bytes(0x01, []byte{byte(wds.ConnectionStatusDisconnected), 1}),
 				tlv.Uint(0x10, uint16(36)),
 				tlv.Bytes(0x11, []byte{3, 0, 33, 0}),
 				tlv.Uint(0x13, uint16(0x8880)),
-				tlv.Uint(0x16, uint32(WDSRuntimeMaskDNSAddress)),
+				tlv.Uint(0x16, uint32(wds.MaskReqSettingsDNSAddr)),
 			},
 			check: func(t *testing.T, status WDSPacketServiceStatus) {
-				if status.ConnectionStatus != WDSConnectionStatusDisconnected || !status.ReconfigurationRequired {
+				if status.ConnectionStatus != wds.ConnectionStatusDisconnected || !status.ReconfigurationRequired {
 					t.Fatalf("status = %+v", status)
 				}
-				if !status.CallEndReasonKnown || !status.VerboseCallEndReasonKnown || status.Technology != WDSTechnologyNameEPC {
+				if !status.CallEndReasonKnown || !status.VerboseCallEndReasonKnown || status.Technology != wds.TechnologyNameEpc {
 					t.Fatalf("optional status fields = %+v", status)
 				}
 			},
@@ -138,17 +70,7 @@ func TestDecodeWDSPacketServiceStatus(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var status WDSPacketServiceStatus
-			var err error
-			if tt.indication {
-				var decoded wdsPacketServiceIndication
-				err = decoded.UnmarshalTLVs(tt.tlvs)
-				status = WDSPacketServiceStatus(decoded)
-			} else {
-				var decoded wdsGetPacketServiceStatusResponse
-				err = decoded.UnmarshalTLVs(tt.tlvs)
-				status = WDSPacketServiceStatus(decoded)
-			}
+			status, err := decodePacketStatusForTest(tt.tlvs, tt.indication)
 			if err != nil {
 				t.Fatalf("UnmarshalTLVs() error = %v", err)
 			}
@@ -172,23 +94,67 @@ func TestDecodeWDSPacketServiceStatusRejectsMalformedTLVs(t *testing.T) {
 		{name: "query IPv6 DNS trailing", tlvs: tlv.TLVs{tlv.Bytes(0x01, []byte{1}), tlv.Bytes(0x18, make([]byte, 17))}},
 		{name: "query MTU trailing", tlvs: tlv.TLVs{tlv.Bytes(0x01, []byte{1}), tlv.Bytes(0x1A, make([]byte, 5))}},
 		{name: "indication status trailing", indication: true, tlvs: tlv.TLVs{tlv.Bytes(0x01, make([]byte, 3))}},
-		{name: "indication reason trailing", indication: true, tlvs: tlv.TLVs{tlv.Bytes(0x01, make([]byte, 2)), tlv.Bytes(0x10, make([]byte, 3))}},
-		{name: "indication verbose reason trailing", indication: true, tlvs: tlv.TLVs{tlv.Bytes(0x01, make([]byte, 2)), tlv.Bytes(0x11, make([]byte, 5))}},
-		{name: "indication family trailing", indication: true, tlvs: tlv.TLVs{tlv.Bytes(0x01, make([]byte, 2)), tlv.Bytes(0x12, make([]byte, 2))}},
-		{name: "indication technology trailing", indication: true, tlvs: tlv.TLVs{tlv.Bytes(0x01, make([]byte, 2)), tlv.Bytes(0x13, make([]byte, 3))}},
-		{name: "indication bearer ID trailing", indication: true, tlvs: tlv.TLVs{tlv.Bytes(0x01, make([]byte, 2)), tlv.Bytes(0x14, make([]byte, 2))}},
-		{name: "indication XLAT trailing", indication: true, tlvs: tlv.TLVs{tlv.Bytes(0x01, make([]byte, 2)), tlv.Bytes(0x15, make([]byte, 2))}},
-		{name: "indication changed mask trailing", indication: true, tlvs: tlv.TLVs{tlv.Bytes(0x01, make([]byte, 2)), tlv.Bytes(0x16, make([]byte, 5))}},
+		{
+			name:       "indication reason trailing",
+			indication: true,
+			tlvs: tlv.TLVs{
+				tlv.Bytes(0x01, make([]byte, 2)),
+				tlv.Bytes(0x10, make([]byte, 3)),
+			},
+		},
+		{
+			name:       "indication verbose reason trailing",
+			indication: true,
+			tlvs: tlv.TLVs{
+				tlv.Bytes(0x01, make([]byte, 2)),
+				tlv.Bytes(0x11, make([]byte, 5)),
+			},
+		},
+		{
+			name:       "indication family trailing",
+			indication: true,
+			tlvs: tlv.TLVs{
+				tlv.Bytes(0x01, make([]byte, 2)),
+				tlv.Bytes(0x12, make([]byte, 2)),
+			},
+		},
+		{
+			name:       "indication technology trailing",
+			indication: true,
+			tlvs: tlv.TLVs{
+				tlv.Bytes(0x01, make([]byte, 2)),
+				tlv.Bytes(0x13, make([]byte, 3)),
+			},
+		},
+		{
+			name:       "indication bearer ID trailing",
+			indication: true,
+			tlvs: tlv.TLVs{
+				tlv.Bytes(0x01, make([]byte, 2)),
+				tlv.Bytes(0x14, make([]byte, 2)),
+			},
+		},
+		{
+			name:       "indication XLAT trailing",
+			indication: true,
+			tlvs: tlv.TLVs{
+				tlv.Bytes(0x01, make([]byte, 2)),
+				tlv.Bytes(0x15, make([]byte, 2)),
+			},
+		},
+		{
+			name:       "indication changed mask trailing",
+			indication: true,
+			tlvs: tlv.TLVs{
+				tlv.Bytes(0x01, make([]byte, 2)),
+				tlv.Bytes(0x16, make([]byte, 5)),
+			},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var err error
-			if tt.indication {
-				err = new(wdsPacketServiceIndication).UnmarshalTLVs(tt.tlvs)
-			} else {
-				err = new(wdsGetPacketServiceStatusResponse).UnmarshalTLVs(tt.tlvs)
-			}
+			_, err := decodePacketStatusForTest(tt.tlvs, tt.indication)
 			if err == nil {
 				t.Fatal("UnmarshalTLVs() error = nil, want non-nil")
 			}
@@ -214,18 +180,18 @@ func TestPDNSessionWatchStatus(t *testing.T) {
 							assertTLV(t, req.TLVs, 0x11, []byte{0})
 							assertTLV(t, req.TLVs, 0x12, []byte{1})
 						},
-						resp: successResponse(MessageWDSIndicationRegister),
+						resp: successResponse(wds.MessageIndicationRegister),
 					},
 					{
-						resp: successResponse(MessageWDSGetPacketServiceStatus,
-							tlv.Bytes(0x01, []byte{byte(WDSConnectionStatusConnected)}),
+						resp: successResponse(wds.MessageGetPktSrvcStatus,
+							tlv.Bytes(0x01, []byte{byte(wds.ConnectionStatusConnected)}),
 						),
 					},
 					{
-						resp: successResponse(MessageWDSGetRuntimeSettings,
+						resp: successResponse(wds.MessageGetRuntimeSettings,
 							tlv.Bytes(0x1E, []byte{2, 0, 0, 10}),
 							tlv.Uint(0x29, uint32(1500)),
-							tlv.Bytes(0x2B, []byte{byte(WDSIPFamilyIPv4)}),
+							tlv.Bytes(0x2B, []byte{byte(wds.IPFamilyIPv4)}),
 						),
 					},
 					{
@@ -233,7 +199,7 @@ func TestPDNSessionWatchStatus(t *testing.T) {
 							assertTLV(t, req.TLVs, 0x11, []byte{1})
 							assertTLV(t, req.TLVs, 0x12, []byte{0})
 						},
-						resp: successResponse(MessageWDSIndicationRegister),
+						resp: successResponse(wds.MessageIndicationRegister),
 					},
 				}},
 			}
@@ -253,22 +219,22 @@ func TestPDNSessionWatchStatus(t *testing.T) {
 			}
 			select {
 			case event := <-events:
-				if event.RefreshError != nil || event.Status.ConnectionStatus != WDSConnectionStatusConnected || !event.Status.Runtime.LocalIPv4.Equal(net.IPv4(10, 0, 0, 2)) {
+				if event.RefreshError != nil || event.Status.ConnectionStatus != wds.ConnectionStatusConnected || !event.Status.Runtime.LocalIPv4.Equal(net.IPv4(10, 0, 0, 2)) {
 					t.Fatalf("initial event = %+v", event)
 				}
 			case <-time.After(time.Second):
 				t.Fatal("timed out waiting for initial status")
 			}
 
-			transport.emit(MessageWDSGetPacketServiceStatus, Indication{
-				Service:   ServiceWDS,
+			transport.emit(wds.MessageGetPktSrvcStatus, Indication{
+				Service:   wds.Service,
 				ClientID:  7,
-				MessageID: MessageWDSGetPacketServiceStatus,
-				TLVs:      tlv.TLVs{tlv.Bytes(0x01, []byte{byte(WDSConnectionStatusDisconnected), 0})},
+				MessageID: wds.MessageGetPktSrvcStatus,
+				TLVs:      tlv.TLVs{tlv.Bytes(0x01, []byte{byte(wds.ConnectionStatusDisconnected), 0})},
 			})
 			select {
 			case event := <-events:
-				if event.Status.ConnectionStatus != WDSConnectionStatusDisconnected {
+				if event.Status.ConnectionStatus != wds.ConnectionStatusDisconnected {
 					t.Fatalf("disconnect event = %+v", event)
 				}
 			case <-time.After(time.Second):
@@ -289,21 +255,6 @@ type wdsStatusIndicationTransport struct {
 
 	mu       sync.Mutex
 	channels map[MessageID]chan Indication
-}
-
-func (t *wdsStatusIndicationTransport) Indications(ctx context.Context, _ ServiceType, _ uint8, id MessageID) (<-chan Indication, error) {
-	ch := make(chan Indication, 4)
-	t.mu.Lock()
-	if t.channels == nil {
-		t.channels = make(map[MessageID]chan Indication)
-	}
-	t.channels[id] = ch
-	t.mu.Unlock()
-	go func() {
-		<-ctx.Done()
-		close(ch)
-	}()
-	return ch, nil
 }
 
 func (t *wdsStatusIndicationTransport) emit(id MessageID, ind Indication) {
@@ -328,15 +279,6 @@ func (t *wdsStatusIndicationTransport) waitCalls(tb testing.TB, want int) {
 type blockingWDSRegistration struct {
 	wdsStatusIndicationTransport
 	started chan struct{}
-}
-
-func (t *blockingWDSRegistration) Do(ctx context.Context, req Request) (Response, error) {
-	if req.MessageID != MessageWDSIndicationRegister {
-		return Response{}, errors.New("unexpected WDS request")
-	}
-	close(t.started)
-	<-ctx.Done()
-	return Response{}, ctx.Err()
 }
 
 func TestPDNSessionCloseCancelsWatchSetup(t *testing.T) {
@@ -364,26 +306,32 @@ func TestPDNSessionCloseWithActiveWatch(t *testing.T) {
 		ownsID bool
 		want   MessageID
 	}{
-		{name: "dedicated client is released", ownsID: true, want: MessageReleaseClientID},
-		{name: "transport client is deregistered", want: MessageWDSIndicationRegister},
+		{name: "dedicated client is released", ownsID: true, want: ctl.MessageReleaseClientID},
+		{name: "transport client is deregistered", want: wds.MessageIndicationRegister},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &wdsStatusIndicationTransport{fakeTransport: fakeTransport{t: t, calls: []transportCall{
-				{resp: successResponse(MessageWDSIndicationRegister)},
-				{resp: successResponse(MessageWDSGetPacketServiceStatus, tlv.Bytes(0x01, []byte{byte(WDSConnectionStatusDisconnected)}))},
+				{resp: successResponse(wds.MessageIndicationRegister)},
+				{resp: successResponse(wds.MessageGetPktSrvcStatus, tlv.Bytes(0x01, []byte{byte(wds.ConnectionStatusDisconnected)}))},
 				{check: func(req Request) {
 					if req.MessageID != tt.want {
 						t.Fatalf("cleanup message = %x, want %x", req.MessageID, tt.want)
 					}
 					if tt.ownsID {
-						assertTLV(t, req.TLVs, 0x01, []byte{byte(ServiceWDS), 7})
+						assertTLV(t, req.TLVs, 0x01, []byte{byte(wds.Service), 7})
 					} else {
 						assertTLV(t, req.TLVs, 0x11, []byte{1})
 						assertTLV(t, req.TLVs, 0x12, []byte{0})
 					}
 				}, resp: successResponse(tt.want)},
 			}}}
-			s := &PDNSession{client: &Client{transport: transport, slot: 1}, wdsClientID: 7, wdsClientReady: true, releaseWDSClient: tt.ownsID, done: make(chan struct{})}
+			s := &PDNSession{
+				client:           &Client{transport: transport, slot: 1},
+				wdsClientID:      7,
+				wdsClientReady:   true,
+				releaseWDSClient: tt.ownsID,
+				done:             make(chan struct{}),
+			}
 			events, err := s.WatchStatus(t.Context())
 			if err != nil {
 				t.Fatal(err)
@@ -402,4 +350,43 @@ func TestPDNSessionCloseWithActiveWatch(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (t *wdsStatusIndicationTransport) Indications(ctx context.Context, _ ServiceType, _ uint8, id MessageID) (<-chan Indication, error) {
+	ch := make(chan Indication, 4)
+	t.mu.Lock()
+	if t.channels == nil {
+		t.channels = make(map[MessageID]chan Indication)
+	}
+	t.channels[id] = ch
+	t.mu.Unlock()
+	go func() {
+		<-ctx.Done()
+		close(ch)
+	}()
+	return ch, nil
+}
+
+func (t *blockingWDSRegistration) Do(ctx context.Context, req Request) (Response, error) {
+	if req.MessageID != wds.MessageIndicationRegister {
+		return Response{}, errors.New("unexpected WDS request")
+	}
+	close(t.started)
+	<-ctx.Done()
+	return Response{}, ctx.Err()
+}
+
+func decodePacketStatusForTest(fields tlv.TLVs, indication bool) (WDSPacketServiceStatus, error) {
+	if indication {
+		var raw wds.PktSrvcStatusIndication
+		if err := raw.UnmarshalTLVs(fields); err != nil {
+			return WDSPacketServiceStatus{}, err
+		}
+		return packetStatus(&raw)
+	}
+	var raw wds.GetPktSrvcStatusResponse
+	if err := raw.UnmarshalTLVs(withResultTLV(fields)); err != nil {
+		return WDSPacketServiceStatus{}, err
+	}
+	return packetStatusResponse(&raw)
 }

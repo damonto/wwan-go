@@ -3,7 +3,7 @@ package qmi
 import (
 	"testing"
 
-	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/voice"
 )
 
 func TestUSSDCodec(t *testing.T) {
@@ -34,10 +34,10 @@ func TestUSSDCodec(t *testing.T) {
 func TestUSSDDecodeValidation(t *testing.T) {
 	tests := []struct {
 		name string
-		data qcom.VoiceUSSDData
+		data voice.UssInfoType
 	}{
-		{name: "odd UCS2", data: qcom.VoiceUSSDData{Encoding: qcom.VoiceUSSDEncodingUCS2, Data: []byte{0}}},
-		{name: "unknown encoding", data: qcom.VoiceUSSDData{Encoding: 99}},
+		{name: "odd UCS2", data: voice.UssInfoType{UssDcs: voice.UssDcsUcs2, UssData: []byte{0}}},
+		{name: "unknown encoding", data: voice.UssInfoType{UssDcs: 99}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

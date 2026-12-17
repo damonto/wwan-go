@@ -8,11 +8,13 @@ import (
 
 	"github.com/damonto/wwan-go/modem/contract"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/dms"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
 	"github.com/damonto/wwan-go/sim/simfile"
 )
 
 var qmiSIMICCIDFile = qcom.File{
-	Session: qcom.SessionPrimaryGWProvisioning,
+	Session: uim.SessionTypePrimaryGW,
 	Path:    []byte{0x3F, 0x00, 0x2F, 0xE2},
 }
 
@@ -32,21 +34,21 @@ func (b *Backend) SIMInfo(ctx context.Context) (SIMInfo, error) {
 	}
 	enrichmentCtx, cancel := context.WithTimeout(ctx, qmiSIMEnrichmentTimeout)
 	defer cancel()
-	if value, readErr := b.client.ATR(enrichmentCtx); readErr == nil {
-		result.ATR = slices.Clone(value)
+	if r, err := qcom.Call(enrichmentCtx, b.client, &uim.GetATRRequest{Slot: uim.Slot(b.client.Slot())}); err == nil && r.ATRValue != nil {
+		result.ATR = *r.ATRValue
 	}
 	if result.ICCID == "" {
-		if value, readErr := b.client.ICCID(enrichmentCtx); readErr == nil {
-			result.ICCID = value
+		if value, readErr := qcom.Call(enrichmentCtx, b.client, &dms.UIMGetICCIDRequest{}); readErr == nil {
+			result.ICCID = value.UIMID
 		}
 	}
 	if result.State != SIMStateReady || result.ICCID == "" {
 		return result, nil
 	}
-	if value, readErr := b.client.IMSI(enrichmentCtx); readErr == nil {
-		result.IMSI = value
+	if value, readErr := qcom.Call(enrichmentCtx, b.client, &dms.UIMGetIMSIRequest{}); readErr == nil {
+		result.IMSI = value.IMSI
 	}
-	if value, readErr := b.client.MSISDN(enrichmentCtx); readErr == nil && value.VoiceNumber != "" {
+	if value, readErr := qcom.Call(enrichmentCtx, b.client, &dms.GetMsisdnRequest{}); readErr == nil && value.VoiceNumber != "" {
 		result.OwnNumbers = []string{value.VoiceNumber}
 	}
 	applySIMMetadata(&result, b.simMetadata(enrichmentCtx, result.ICCID))
@@ -79,7 +81,7 @@ func (b *Backend) simInfoFromCardStatus(ctx context.Context, status qcom.CardSta
 
 func simIdentityReady(status qcom.CardStatus) bool {
 	_, app, ok := primarySIMApplication(status)
-	return ok && app.State == qcom.ApplicationStateReady
+	return ok && app.State == uim.AppStateReady
 }
 
 func basicSIMInfo(status qcom.CardStatus, slot uint8) SIMInfo {
@@ -118,7 +120,7 @@ func simSlotsFromStatus(status qcom.SlotStatus) []SIMSlot {
 	for i, slot := range status.Slots {
 		slots[i] = SIMSlot{
 			Index:  uint8(i + 1),
-			Active: slot.PhysicalSlotStatus == qcom.SlotStateActive,
+			Active: slot.PhysicalSlotStatus == uim.PhysicalSlotStateActive,
 			State:  simStateFromPhysicalCardState(slot.PhysicalCardStatus),
 			ICCID:  decodeSlotICCID(slot.ICCID),
 			ATR:    slices.Clone(slot.ATR),
@@ -142,10 +144,8 @@ func decodeSlotICCID(value []byte) string {
 }
 
 func (b *Backend) SetPrimarySIMSlot(ctx context.Context, slot uint8) error {
-	if err := b.client.SwitchSlot(ctx, 1, uint32(slot)); err != nil {
-		return err
-	}
-	return nil
+	_, err := qcom.Call(ctx, b.client, &uim.SwitchSlotRequest{LogicalSlot: 1, PhysicalSlot: uim.PhysicalSlot(slot)})
+	return err
 }
 
 func simStateFromCardStatus(status qcom.CardStatus) SIMState {
@@ -154,17 +154,17 @@ func simStateFromCardStatus(status qcom.CardStatus) SIMState {
 	}
 	if int(status.IndexGWPrimary>>8) >= len(status.Cards) {
 		for _, card := range status.Cards {
-			if card.State != qcom.CardStateAbsent {
+			if card.State != uim.CardStateAbsent {
 				return SIMStateUnknown
 			}
 		}
 		return SIMStateAbsent
 	}
 	card, app, ok := primarySIMApplication(status)
-	if card.State == qcom.CardStateAbsent {
+	if card.State == uim.CardStateAbsent {
 		return SIMStateAbsent
 	}
-	if card.State == qcom.CardStateError {
+	if card.State == uim.CardStateError {
 		return SIMStateFailure
 	}
 	if !ok {
@@ -174,20 +174,20 @@ func simStateFromCardStatus(status qcom.CardStatus) SIMState {
 	case contract.SIMLockPIN, contract.SIMLockPUK, contract.SIMLockBlocked, contract.SIMLockOther:
 		return SIMStateLocked
 	}
-	if app.State == qcom.ApplicationStateReady {
+	if app.State == uim.AppStateReady {
 		return SIMStateReady
 	}
-	if app.State == qcom.ApplicationStateCheckPersonalization {
+	if app.State == uim.AppStatePersonCheckReq {
 		return SIMStateLocked
 	}
 	return SIMStateUnknown
 }
 
-func simStateFromPhysicalCardState(state qcom.PhysicalCardState) SIMState {
+func simStateFromPhysicalCardState(state uim.PhysicalCardState) SIMState {
 	switch state {
-	case qcom.PhysicalCardStateAbsent:
+	case uim.PhysicalCardStateAbsent:
 		return SIMStateAbsent
-	case qcom.PhysicalCardStatePresent:
+	case uim.PhysicalCardStatePresent:
 		return SIMStateReady
 	default:
 		return SIMStateUnknown

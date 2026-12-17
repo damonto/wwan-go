@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/damonto/wwan-go/qcom/idl/ctl"
 )
 
 const (
@@ -20,42 +22,37 @@ const (
 // Client owns a QMI transport and every QMUX client ID allocated through it.
 // Closing Client invalidates any stateful session created from it.
 type Client struct {
+	// mu serializes transport requests and endpoint ownership.
 	mu                 contextMutex
-	lifecycleMu        sync.Mutex
-	watchMu            sync.Mutex
-	pdcMu              sync.Mutex
-	locMu              sync.Mutex
-	pbmMu              sync.Mutex
 	transport          Transport
-	slot               uint8
-	logicalSlot        atomic.Uint32
-	catService         ServiceType
 	clientIDs          map[ServiceType]uint8
 	allocatedClientIDs map[allocatedClientID]struct{}
+	watches            map[ServiceType]*watchEndpoint
+	catService         ServiceType
 	txn                uint16
 	ctlTxn             uint8
-	pdcToken           uint32
-	closeOnce          sync.Once
-	closing            bool
 	closed             bool
-	requestStop        context.CancelFunc
-	closeErr           error
 
-	uimEventRefs              map[uint32]int
-	uimRefreshWatcherActive   bool
-	dmsEventRefs              int
-	pdsEventRefs              int
-	omaEventRefs              int
-	locEventMask              LOCEventRegistration
-	locEventRefs              map[LOCEventRegistration]int
-	voiceIndicationRefs       map[voiceIndicationRegistration]int
-	imsaIndicationRefs        map[imsaIndicationRegistration]int
-	imsSettingsIndicationRefs map[imsSettingsIndicationRegistration]int
-	wmsIndicationRefs         map[wmsIndicationRegistration]int
-	dsdIndicationRefs         map[dsdIndicationRegistration]int
-	nasIndicationRefs         map[nasIndicationRegistration]int
-	pdcIndicationRefs         map[pdcIndicationRegistration]int
-	wdsProfileEventRefs       map[WDSProfileID]int
+	// Close must be able to interrupt I/O while a request owns mu.
+	lifecycleMu sync.Mutex
+	closeOnce   sync.Once
+	closing     bool
+	closeSignal chan struct{}
+	requestStop context.CancelFunc
+	closeErr    error
+
+	slot        uint8
+	logicalSlot atomic.Uint32
+
+	// Each multi-message operation serializes only its own service flow.
+	wdsAttachMu   contextMutex
+	pdcMu         contextMutex
+	pdcToken      uint32
+	ddsMu         contextMutex
+	locMu         contextMutex
+	uimDownloadMu sync.Mutex
+	uimHTTPMu     sync.Mutex
+	eapMu         sync.Mutex
 }
 
 type allocatedClientID struct {
@@ -127,6 +124,9 @@ func (c *Client) Close() error {
 			releaseErr := c.releaseClientIDs(ctx)
 			c.closeErr = errors.Join(releaseErr, c.transport.Close())
 		}
+		for service := range c.watches {
+			c.stopWatchesLocked(service)
+		}
 		c.transport = nil
 		c.clientIDs = nil
 		c.allocatedClientIDs = nil
@@ -178,11 +178,43 @@ func (c *Client) releaseClientIDs(ctx context.Context) error {
 	return result
 }
 
+// closingSignal also works for clients initialized without NewClient.
+func (c *Client) closingSignal() <-chan struct{} {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+	if c.closeSignal == nil {
+		c.closeSignal = make(chan struct{})
+		if c.closing {
+			close(c.closeSignal)
+		}
+	}
+	return c.closeSignal
+}
+
+// A closed transport unblocks readers but cannot unblock a watcher that
+// has already read an indication and is waiting for a slow consumer.
+func sendWatch[T any](ctx context.Context, c *Client, out chan<- T, value T) bool {
+	select {
+	case out <- value:
+		return true
+	case <-ctx.Done():
+	case <-c.closingSignal():
+	}
+	return false
+}
+
 // startClose rejects new requests before waiting for the request mutex. The
 // separate lifecycle lock lets Close cancel a request that currently owns mu.
 func (c *Client) startClose() {
 	c.lifecycleMu.Lock()
+	if c.closing {
+		c.lifecycleMu.Unlock()
+		return
+	}
 	c.closing = true
+	if c.closeSignal != nil {
+		close(c.closeSignal)
+	}
 	stop := c.requestStop
 	c.lifecycleMu.Unlock()
 
@@ -257,7 +289,7 @@ func transportTerminalError(transport Transport) error {
 }
 
 func (c *Client) nextTransactionID(service ServiceType) uint16 {
-	if service == ServiceControl {
+	if service == ctl.Service {
 		c.ctlTxn++
 		if c.ctlTxn == 0 {
 			c.ctlTxn++

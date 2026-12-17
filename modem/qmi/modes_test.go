@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/dms"
+	"github.com/damonto/wwan-go/qcom/idl/nas"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
 
@@ -70,10 +72,10 @@ func expectRadioRequest(
 	}
 }
 
-func deviceCapabilitiesTLV(radios ...qcom.DMSRadioInterface) tlv.TLV {
+func deviceCapabilitiesTLV(radios ...dms.RadioIf) tlv.TLV {
 	value := make([]byte, 11, 11+len(radios))
-	value[8] = byte(qcom.DMSDataServicePSOnly)
-	value[9] = byte(qcom.DMSSIMSupported)
+	value[8] = byte(dms.DataCapPsOnly)
+	value[9] = byte(dms.SIMSupported)
 	value[10] = byte(len(radios))
 	for _, radio := range radios {
 		value = append(value, byte(radio))
@@ -81,11 +83,11 @@ func deviceCapabilitiesTLV(radios ...qcom.DMSRadioInterface) tlv.TLV {
 	return tlv.Bytes(0x01, value)
 }
 
-func modePreferenceTLV(preference qcom.NASModePreference) tlv.TLV {
+func modePreferenceTLV(preference uint16) tlv.TLV {
 	return tlv.Uint(0x11, uint16(preference))
 }
 
-func acquisitionOrderTLV(radios ...qcom.NASRadioInterface) tlv.TLV {
+func acquisitionOrderTLV(radios ...nas.RadioIf) tlv.TLV {
 	value := make([]byte, 1, 1+len(radios))
 	value[0] = byte(len(radios))
 	for _, radio := range radios {
@@ -176,18 +178,18 @@ func TestModeCombinations(t *testing.T) {
 func TestPreferredMode(t *testing.T) {
 	tests := []struct {
 		name       string
-		preference qcom.NASSystemSelectionPreference
+		preference nas.GetSystemSelectionPreferenceResponse
 		allowed    Technology
 		want       Technology
 	}{
 		{
 			name: "first enabled acquisition technology",
-			preference: qcom.NASSystemSelectionPreference{
-				AcquisitionOrderKnown: true,
-				AcquisitionOrder: []qcom.NASRadioInterface{
-					qcom.NASRadioInterfaceGSM,
-					qcom.NASRadioInterfaceNR5G,
-					qcom.NASRadioInterfaceLTE,
+			preference: nas.GetSystemSelectionPreferenceResponse{
+
+				AcqOrder: &[]nas.RadioIf{
+					nas.RadioIfGSM,
+					nas.RadioIfNR5G,
+					nas.RadioIfLTE,
 				},
 			},
 			allowed: TechnologyLTE | modeNR5G,
@@ -195,18 +197,16 @@ func TestPreferredMode(t *testing.T) {
 		},
 		{
 			name: "WCDMA acquisition fallback",
-			preference: qcom.NASSystemSelectionPreference{
-				GWAcquisitionOrderKnown: true,
-				GWAcquisitionOrder:      qcom.NASGWAcquisitionWCDMAThenGSM,
+			preference: nas.GetSystemSelectionPreferenceResponse{
+				GWAcqOrderPref: new(nas.GWAcqOrderPrefWCDMAGSM),
 			},
 			allowed: TechnologyGSM | TechnologyUMTS,
 			want:    TechnologyUMTS,
 		},
 		{
 			name: "automatic GSM UMTS acquisition",
-			preference: qcom.NASSystemSelectionPreference{
-				GWAcquisitionOrderKnown: true,
-				GWAcquisitionOrder:      qcom.NASGWAcquisitionAutomatic,
+			preference: nas.GetSystemSelectionPreferenceResponse{
+				GWAcqOrderPref: new(nas.GWAcqOrderPrefAutomatic),
 			},
 			allowed: TechnologyGSM | TechnologyUMTS,
 		},
@@ -223,7 +223,7 @@ func TestPreferredMode(t *testing.T) {
 func TestModePreferenceRoundTrip(t *testing.T) {
 	want := TechnologyGSM | TechnologyLTE | modeNR5G
 	preference := modePreferenceFromTechnology(want)
-	if preference != qcom.NASModePreferenceGSM|qcom.NASModePreferenceLTE|qcom.NASModePreferenceNR5G {
+	if preference != nas.RATModePrefGSM|nas.RATModePrefLTE|nas.RATModePrefNR5G {
 		t.Fatalf("modePreferenceFromTechnology(%#x) = %#x", want, preference)
 	}
 	if got := technologyFromModePreference(preference); got != want {
@@ -233,11 +233,11 @@ func TestModePreferenceRoundTrip(t *testing.T) {
 
 func TestBackendModesIncludesCurrentPreference(t *testing.T) {
 	backend := newRadioTestBackend(t,
-		expectRadioRequest(t, qcom.ServiceDMS, qcom.MessageDMSGetDeviceCapabilities,
-			deviceCapabilitiesTLV(qcom.DMSRadioInterfaceLTE, qcom.DMSRadioInterfaceNR5G)),
-		expectRadioRequest(t, qcom.ServiceNAS, qcom.MessageNASGetSystemSelectionPreference,
-			modePreferenceTLV(qcom.NASModePreferenceLTE|qcom.NASModePreferenceNR5G),
-			acquisitionOrderTLV(qcom.NASRadioInterfaceNR5G, qcom.NASRadioInterfaceLTE)),
+		expectRadioRequest(t, dms.Service, dms.MessageGetDeviceCap,
+			deviceCapabilitiesTLV(dms.RadioIfLTE, dms.RadioIfNR5G)),
+		expectRadioRequest(t, nas.Service, nas.MessageGetSystemSelectionPreference,
+			modePreferenceTLV(nas.RATModePrefLTE|nas.RATModePrefNR5G),
+			acquisitionOrderTLV(nas.RadioIfNR5G, nas.RadioIfLTE)),
 	)
 
 	supported, current, err := backend.Modes(t.Context())
@@ -255,10 +255,10 @@ func TestBackendModesIncludesCurrentPreference(t *testing.T) {
 
 func TestBackendModesRejectsUnavailablePreference(t *testing.T) {
 	backend := newRadioTestBackend(t,
-		expectRadioRequest(t, qcom.ServiceDMS, qcom.MessageDMSGetDeviceCapabilities,
-			deviceCapabilitiesTLV(qcom.DMSRadioInterfaceLTE, qcom.DMSRadioInterfaceNR5G)),
+		expectRadioRequest(t, dms.Service, dms.MessageGetDeviceCap,
+			deviceCapabilitiesTLV(dms.RadioIfLTE, dms.RadioIfNR5G)),
 		func(req qcom.Request) (qcom.Response, error) {
-			if req.Service != qcom.ServiceNAS || req.MessageID != qcom.MessageNASGetSystemSelectionPreference {
+			if req.Service != nas.Service || req.MessageID != nas.MessageGetSystemSelectionPreference {
 				t.Fatalf("unexpected QMI request: service=%#x message=%#x", req.Service, req.MessageID)
 			}
 			return qcom.Response{}, qcom.QMIErrorNotSupported
@@ -273,27 +273,27 @@ func TestBackendModesRejectsUnavailablePreference(t *testing.T) {
 
 func TestBackendSetModesWritesPermanentConcretePreference(t *testing.T) {
 	backend := newRadioTestBackend(t,
-		expectRadioRequest(t, qcom.ServiceDMS, qcom.MessageDMSGetDeviceCapabilities,
-			deviceCapabilitiesTLV(qcom.DMSRadioInterfaceLTE, qcom.DMSRadioInterfaceNR5G)),
-		expectRadioRequest(t, qcom.ServiceNAS, qcom.MessageNASGetSystemSelectionPreference,
-			modePreferenceTLV(qcom.NASModePreferenceLTE|qcom.NASModePreferenceNR5G),
-			acquisitionOrderTLV(qcom.NASRadioInterfaceLTE, qcom.NASRadioInterfaceNR5G)),
+		expectRadioRequest(t, dms.Service, dms.MessageGetDeviceCap,
+			deviceCapabilitiesTLV(dms.RadioIfLTE, dms.RadioIfNR5G)),
+		expectRadioRequest(t, nas.Service, nas.MessageGetSystemSelectionPreference,
+			modePreferenceTLV(nas.RATModePrefLTE|nas.RATModePrefNR5G),
+			acquisitionOrderTLV(nas.RadioIfLTE, nas.RadioIfNR5G)),
 		func(req qcom.Request) (qcom.Response, error) {
-			if req.Service != qcom.ServiceNAS || req.MessageID != qcom.MessageNASSetSystemSelectionPreference {
+			if req.Service != nas.Service || req.MessageID != nas.MessageSetSystemSelectionPreference {
 				t.Fatalf("unexpected QMI request: service=%#x message=%#x", req.Service, req.MessageID)
 			}
 			mode, ok := tlv.Value(req.TLVs, 0x11)
-			wantMode := qcom.NASModePreferenceLTE | qcom.NASModePreferenceNR5G
-			if !ok || len(mode) != 2 || qcom.NASModePreference(binary.LittleEndian.Uint16(mode)) != wantMode {
+			var wantMode uint16 = nas.RATModePrefLTE | nas.RATModePrefNR5G
+			if !ok || len(mode) != 2 || uint16(binary.LittleEndian.Uint16(mode)) != wantMode {
 				t.Fatalf("mode preference TLV = % x", mode)
 			}
 			order, ok := tlv.Value(req.TLVs, 0x1E)
-			wantOrder := []byte{2, byte(qcom.NASRadioInterfaceNR5G), byte(qcom.NASRadioInterfaceLTE)}
+			wantOrder := []byte{2, byte(nas.RadioIfNR5G), byte(nas.RadioIfLTE)}
 			if !ok || !slices.Equal(order, wantOrder) {
 				t.Fatalf("acquisition order TLV = % x, want % x", order, wantOrder)
 			}
 			duration, ok := tlv.Value(req.TLVs, 0x17)
-			if !ok || len(duration) != 1 || qcom.NASChangeDuration(duration[0]) != qcom.NASChangePermanent {
+			if !ok || len(duration) != 1 || int8(duration[0]) != int8(nas.Permanent) {
 				t.Fatalf("change duration TLV = % x", duration)
 			}
 			return successfulStatusResponse(req), nil
@@ -309,13 +309,13 @@ func TestModeSelectionConfigUsesGWAcquisitionOrder(t *testing.T) {
 	tests := []struct {
 		name      string
 		preferred Technology
-		want      qcom.NASGWAcquisitionOrder
+		want      nas.GWAcqOrderPrefEnumType
 	}{
-		{name: "automatic", want: qcom.NASGWAcquisitionAutomatic},
-		{name: "GSM first", preferred: TechnologyGSM, want: qcom.NASGWAcquisitionGSMThenWCDMA},
-		{name: "UMTS first", preferred: TechnologyUMTS, want: qcom.NASGWAcquisitionWCDMAThenGSM},
+		{name: "automatic", want: nas.GWAcqOrderPrefAutomatic},
+		{name: "GSM first", preferred: TechnologyGSM, want: nas.GWAcqOrderPrefGSMWCDMA},
+		{name: "UMTS first", preferred: TechnologyUMTS, want: nas.GWAcqOrderPrefWCDMAGSM},
 	}
-	preference := qcom.NASSystemSelectionPreference{GWAcquisitionOrderKnown: true}
+	preference := nas.GetSystemSelectionPreferenceResponse{GWAcqOrderPref: new(nas.GWAcqOrderPrefEnumType)}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			config, err := modeSelectionConfig(Mode{
@@ -325,8 +325,8 @@ func TestModeSelectionConfigUsesGWAcquisitionOrder(t *testing.T) {
 			if err != nil {
 				t.Fatalf("modeSelectionConfig() error = %v", err)
 			}
-			if config.GWAcquisitionOrder == nil || *config.GWAcquisitionOrder != tt.want {
-				t.Fatalf("modeSelectionConfig() GW order = %v, want %d", config.GWAcquisitionOrder, tt.want)
+			if config.GWAcqOrderPref == nil || *config.GWAcqOrderPref != tt.want {
+				t.Fatalf("modeSelectionConfig() GW order = %v, want %d", config.GWAcqOrderPref, tt.want)
 			}
 		})
 	}
@@ -336,30 +336,30 @@ func TestModeSelectionConfigKeepsAcquisitionOrdersAligned(t *testing.T) {
 	tests := []struct {
 		name              string
 		preferred         Technology
-		wantAcquisition   []qcom.NASRadioInterface
-		wantGWAcquisition qcom.NASGWAcquisitionOrder
+		wantAcquisition   []nas.RadioIf
+		wantGWAcquisition nas.GWAcqOrderPrefEnumType
 	}{
 		{
 			name:              "GSM first",
 			preferred:         TechnologyGSM,
-			wantAcquisition:   []qcom.NASRadioInterface{qcom.NASRadioInterfaceGSM, qcom.NASRadioInterfaceLTE, qcom.NASRadioInterfaceUMTS},
-			wantGWAcquisition: qcom.NASGWAcquisitionGSMThenWCDMA,
+			wantAcquisition:   []nas.RadioIf{nas.RadioIfGSM, nas.RadioIfLTE, nas.RadioIfUMTS},
+			wantGWAcquisition: nas.GWAcqOrderPrefGSMWCDMA,
 		},
 		{
 			name:              "LTE first keeps GSM WCDMA automatic",
 			preferred:         TechnologyLTE,
-			wantAcquisition:   []qcom.NASRadioInterface{qcom.NASRadioInterfaceLTE, qcom.NASRadioInterfaceUMTS, qcom.NASRadioInterfaceGSM},
-			wantGWAcquisition: qcom.NASGWAcquisitionAutomatic,
+			wantAcquisition:   []nas.RadioIf{nas.RadioIfLTE, nas.RadioIfUMTS, nas.RadioIfGSM},
+			wantGWAcquisition: nas.GWAcqOrderPrefAutomatic,
 		},
 	}
-	preference := qcom.NASSystemSelectionPreference{
-		AcquisitionOrderKnown: true,
-		AcquisitionOrder: []qcom.NASRadioInterface{
-			qcom.NASRadioInterfaceLTE,
-			qcom.NASRadioInterfaceUMTS,
-			qcom.NASRadioInterfaceGSM,
+	preference := nas.GetSystemSelectionPreferenceResponse{
+
+		AcqOrder: &[]nas.RadioIf{
+			nas.RadioIfLTE,
+			nas.RadioIfUMTS,
+			nas.RadioIfGSM,
 		},
-		GWAcquisitionOrderKnown: true,
+		GWAcqOrderPref: new(nas.GWAcqOrderPrefEnumType),
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -370,11 +370,11 @@ func TestModeSelectionConfigKeepsAcquisitionOrdersAligned(t *testing.T) {
 			if err != nil {
 				t.Fatalf("modeSelectionConfig() error = %v", err)
 			}
-			if !slices.Equal(config.AcquisitionOrder, tt.wantAcquisition) {
-				t.Fatalf("modeSelectionConfig() acquisition order = %v, want %v", config.AcquisitionOrder, tt.wantAcquisition)
+			if !slices.Equal(*config.AcqOrder, tt.wantAcquisition) {
+				t.Fatalf("modeSelectionConfig() acquisition order = %v, want %v", config.AcqOrder, tt.wantAcquisition)
 			}
-			if config.GWAcquisitionOrder == nil || *config.GWAcquisitionOrder != tt.wantGWAcquisition {
-				t.Fatalf("modeSelectionConfig() GW order = %v, want %d", config.GWAcquisitionOrder, tt.wantGWAcquisition)
+			if config.GWAcqOrderPref == nil || *config.GWAcqOrderPref != tt.wantGWAcquisition {
+				t.Fatalf("modeSelectionConfig() GW order = %v, want %d", config.GWAcqOrderPref, tt.wantGWAcquisition)
 			}
 		})
 	}

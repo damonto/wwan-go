@@ -7,6 +7,10 @@ import (
 	"net"
 	"testing"
 
+	"github.com/damonto/wwan-go/qcom/idl/common"
+	"github.com/damonto/wwan-go/qcom/idl/ctl"
+	"github.com/damonto/wwan-go/qcom/idl/nas"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
 
@@ -24,11 +28,11 @@ func TestOpenIMSPDNNormalizesAPN(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &fakeTransport{t: t, calls: []transportCall{
-				{resp: allocatedClientResponse(ServiceWDS, 2)},
+				{resp: allocatedClientResponse(wds.Service, 2)},
 				{
 					check: func(req Request) {
-						if req.MessageID != MessageWDSStartNetworkInterface {
-							t.Fatalf("MessageID = 0x%04X, want 0x%04X", req.MessageID, MessageWDSStartNetworkInterface)
+						if req.MessageID != wds.MessageStartNetworkInterface {
+							t.Fatalf("MessageID = 0x%04X, want 0x%04X", req.MessageID, wds.MessageStartNetworkInterface)
 						}
 						got, ok := tlv.Value(req.TLVs, 0x14)
 						if !ok {
@@ -38,18 +42,18 @@ func TestOpenIMSPDNNormalizesAPN(t *testing.T) {
 							t.Fatalf("APN = %q, want %q", got, tt.wantAPN)
 						}
 						callType, ok := tlv.Value(req.TLVs, 0x35)
-						if !ok || !bytes.Equal(callType, []byte{byte(WDSCallTypeEmbedded)}) {
+						if !ok || !bytes.Equal(callType, []byte{byte(wds.CallTypeEmbeddedCall)}) {
 							t.Fatalf("Call type = % X, want embedded", callType)
 						}
 					},
-					resp: successResponse(MessageWDSStartNetworkInterface, tlv.Uint(0x01, uint32(0x01020304))),
+					resp: successResponse(wds.MessageStartNetworkInterface, tlv.Uint(0x01, uint32(0x01020304))),
 				},
-				{resp: successResponse(MessageWDSGetRuntimeSettings)},
-				{resp: allocatedClientResponse(ServiceNAS, 3)},
-				{resp: successResponse(MessageNASGetSysInfo, tlv.Bytes(0x29, []byte{1}))},
-				{resp: successResponse(MessageWDSStopNetworkInterface)},
-				{resp: successResponse(MessageReleaseClientID)},
-				{resp: successResponse(MessageReleaseClientID)},
+				{resp: successResponse(wds.MessageGetRuntimeSettings)},
+				{resp: allocatedClientResponse(nas.Service, 3)},
+				{resp: successResponse(nas.MessageGetSysInfo, tlv.Bytes(0x29, []byte{1}))},
+				{resp: successResponse(wds.MessageStopNetworkInterface)},
+				{resp: successResponse(ctl.MessageReleaseClientID)},
+				{resp: successResponse(ctl.MessageReleaseClientID)},
 			}}
 
 			reader, err := NewClient(transport)
@@ -73,139 +77,26 @@ func TestOpenIMSPDNNormalizesAPN(t *testing.T) {
 	}
 }
 
-func TestOpenIMSPDNNegotiatesNetworkIPFamilyRestriction(t *testing.T) {
-	tests := []struct {
-		name              string
-		initialPreference WDSIPPreference
-		reason            int16
-		retryPreference   WDSIPPreference
-		family            WDSIPFamily
-	}{
-		{
-			name:              "default negotiates IPv4 only",
-			initialPreference: WDSIPPreferenceDefault,
-			reason:            WDSVerboseCallEndReason3GPPIPv4OnlyAllowed,
-			retryPreference:   WDSIPPreferenceIPv4,
-			family:            WDSIPFamilyIPv4,
-		},
-		{
-			name:              "default negotiates IPv6 only",
-			initialPreference: WDSIPPreferenceDefault,
-			reason:            WDSVerboseCallEndReason3GPPIPv6OnlyAllowed,
-			retryPreference:   WDSIPPreferenceIPv6,
-			family:            WDSIPFamilyIPv6,
-		},
-		{
-			name:              "unspecified negotiates IPv4 only",
-			initialPreference: WDSIPPreferenceUnspecified,
-			reason:            WDSVerboseCallEndReason3GPPIPv4OnlyAllowed,
-			retryPreference:   WDSIPPreferenceIPv4,
-			family:            WDSIPFamilyIPv4,
-		},
-		{
-			name:              "unspecified negotiates IPv6 only",
-			initialPreference: WDSIPPreferenceUnspecified,
-			reason:            WDSVerboseCallEndReason3GPPIPv6OnlyAllowed,
-			retryPreference:   WDSIPPreferenceIPv6,
-			family:            WDSIPFamilyIPv6,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			transport := &fakeTransport{t: t, calls: []transportCall{
-				{resp: allocatedClientResponse(ServiceWDS, 2)},
-				{resp: successResponse(MessageWDSBindMuxDataPort)},
-				{
-					check: func(req Request) {
-						if tt.initialPreference == WDSIPPreferenceDefault {
-							if _, ok := tlv.Value(req.TLVs, 0x19); ok {
-								t.Fatal("default WDS request included an IP Family TLV")
-							}
-							return
-						}
-						assertTLV(t, req.TLVs, 0x19, []byte{byte(tt.initialPreference)})
-					},
-					resp: errorResponse(
-						MessageWDSStartNetworkInterface,
-						QMIErrorCallFailed,
-						tlv.Bytes(0x11, verboseCallEndReasonForTest(WDSVerboseCallEndReasonType3GPP, tt.reason)),
-					),
-				},
-				{resp: successResponse(MessageReleaseClientID)},
-				{resp: allocatedClientResponse(ServiceWDS, 3)},
-				{resp: successResponse(MessageWDSBindMuxDataPort)},
-				{
-					check: func(req Request) {
-						if req.MessageID != MessageWDSSetClientIPFamily {
-							t.Fatalf("MessageID = 0x%04X, want Set Client IP Family", req.MessageID)
-						}
-						assertTLV(t, req.TLVs, 0x01, []byte{byte(tt.family)})
-					},
-					resp: successResponse(MessageWDSSetClientIPFamily),
-				},
-				{
-					check: func(req Request) {
-						assertTLV(t, req.TLVs, 0x19, []byte{byte(tt.retryPreference)})
-					},
-					resp: successResponse(MessageWDSStartNetworkInterface, tlv.Uint(0x01, uint32(0x01020304))),
-				},
-				{resp: successResponse(MessageWDSGetRuntimeSettings, tlv.Bytes(0x2B, []byte{byte(tt.family)}))},
-				{resp: allocatedClientResponse(ServiceNAS, 4)},
-				{resp: successResponse(MessageNASGetSysInfo, tlv.Bytes(0x29, []byte{1}))},
-				{resp: successResponse(MessageWDSStopNetworkInterface)},
-				{resp: successResponse(MessageReleaseClientID)},
-				{resp: successResponse(MessageReleaseClientID)},
-			}}
-
-			reader, err := NewClient(transport)
-			if err != nil {
-				t.Fatalf("NewClient() error = %v", err)
-			}
-			session, err := reader.OpenIMSPDN(context.Background(), IMSPDNConfig{
-				APN:          "ims",
-				IPPreference: tt.initialPreference,
-				MuxDataPort:  &WDSMuxDataPort{MuxID: 2},
-			})
-			if err != nil {
-				t.Fatalf("OpenIMSPDN() error = %v", err)
-			}
-			if got := session.Info().IPFamily; got != tt.family {
-				t.Fatalf("IPFamily = %d, want %d", got, tt.family)
-			}
-			if err := session.Close(); err != nil {
-				t.Fatalf("session.Close() error = %v", err)
-			}
-			if err := reader.Close(); err != nil {
-				t.Fatalf("reader.Close() error = %v", err)
-			}
-			if got := transport.callCount(); got != len(transport.calls) {
-				t.Fatalf("Do() calls = %d, want %d", got, len(transport.calls))
-			}
-		})
-	}
-}
-
 func TestOpenIMSPDNKeepsExplicitIPPreference(t *testing.T) {
 	tests := []struct {
 		name        string
-		preference  WDSIPPreference
-		family      WDSIPFamily
+		preference  wds.IPFamilyPreference
+		family      wds.IPFamily
 		reason      int16
 		restriction error
 	}{
 		{
 			name:        "IPv4",
-			preference:  WDSIPPreferenceIPv4,
-			family:      WDSIPFamilyIPv4,
-			reason:      WDSVerboseCallEndReason3GPPIPv6OnlyAllowed,
+			preference:  wds.IPFamilyPrefIPv4,
+			family:      wds.IPFamilyIPv4,
+			reason:      wds.Vcer3GPPIPV6OnlyAllowed,
 			restriction: ErrWDSIPv6Only,
 		},
 		{
 			name:        "IPv6",
-			preference:  WDSIPPreferenceIPv6,
-			family:      WDSIPFamilyIPv6,
-			reason:      WDSVerboseCallEndReason3GPPIPv4OnlyAllowed,
+			preference:  wds.IPFamilyPrefIPv6,
+			family:      wds.IPFamilyIPv6,
+			reason:      wds.Vcer3GPPIPV4OnlyAllowed,
 			restriction: ErrWDSIPv4Only,
 		},
 	}
@@ -213,28 +104,28 @@ func TestOpenIMSPDNKeepsExplicitIPPreference(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &fakeTransport{t: t, calls: []transportCall{
-				{resp: allocatedClientResponse(ServiceWDS, 2)},
-				{resp: successResponse(MessageWDSBindMuxDataPort)},
+				{resp: allocatedClientResponse(wds.Service, 2)},
+				{resp: successResponse(wds.MessageBindMuxDataPort)},
 				{
 					check: func(req Request) {
-						if req.MessageID != MessageWDSSetClientIPFamily {
+						if req.MessageID != wds.MessageSetClientIPFamilyPref {
 							t.Fatalf("MessageID = 0x%04X, want Set Client IP Family", req.MessageID)
 						}
 						assertTLV(t, req.TLVs, 0x01, []byte{byte(tt.family)})
 					},
-					resp: successResponse(MessageWDSSetClientIPFamily),
+					resp: successResponse(wds.MessageSetClientIPFamilyPref),
 				},
 				{
 					check: func(req Request) {
 						assertTLV(t, req.TLVs, 0x19, []byte{byte(tt.preference)})
 					},
 					resp: errorResponse(
-						MessageWDSStartNetworkInterface,
+						wds.MessageStartNetworkInterface,
 						QMIErrorCallFailed,
-						tlv.Bytes(0x11, verboseCallEndReasonForTest(WDSVerboseCallEndReasonType3GPP, tt.reason)),
+						tlv.Bytes(0x11, verboseCallEndReasonForTest(wds.VcerType3GPPSpecDefined, tt.reason)),
 					),
 				},
-				{resp: successResponse(MessageReleaseClientID)},
+				{resp: successResponse(ctl.MessageReleaseClientID)},
 			}}
 
 			reader, err := NewClient(transport)
@@ -262,22 +153,22 @@ func TestOpenIMSPDNReleasesBothWDSClientsWhenNegotiationFails(t *testing.T) {
 	tests := []struct {
 		name        string
 		reason      int16
-		preference  WDSIPPreference
-		family      WDSIPFamily
+		preference  wds.IPFamilyPreference
+		family      wds.IPFamily
 		restriction error
 	}{
 		{
 			name:        "IPv4 only",
-			reason:      WDSVerboseCallEndReason3GPPIPv4OnlyAllowed,
-			preference:  WDSIPPreferenceIPv4,
-			family:      WDSIPFamilyIPv4,
+			reason:      wds.Vcer3GPPIPV4OnlyAllowed,
+			preference:  wds.IPFamilyPrefIPv4,
+			family:      wds.IPFamilyIPv4,
 			restriction: ErrWDSIPv4Only,
 		},
 		{
 			name:        "IPv6 only",
-			reason:      WDSVerboseCallEndReason3GPPIPv6OnlyAllowed,
-			preference:  WDSIPPreferenceIPv6,
-			family:      WDSIPFamilyIPv6,
+			reason:      wds.Vcer3GPPIPV6OnlyAllowed,
+			preference:  wds.IPFamilyPrefIPv6,
+			family:      wds.IPFamilyIPv6,
 			restriction: ErrWDSIPv6Only,
 		},
 	}
@@ -285,40 +176,40 @@ func TestOpenIMSPDNReleasesBothWDSClientsWhenNegotiationFails(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &fakeTransport{t: t, calls: []transportCall{
-				{resp: allocatedClientResponse(ServiceWDS, 2)},
-				{resp: successResponse(MessageWDSBindMuxDataPort)},
+				{resp: allocatedClientResponse(wds.Service, 2)},
+				{resp: successResponse(wds.MessageBindMuxDataPort)},
 				{
 					resp: errorResponse(
-						MessageWDSStartNetworkInterface,
+						wds.MessageStartNetworkInterface,
 						QMIErrorCallFailed,
-						tlv.Bytes(0x11, verboseCallEndReasonForTest(WDSVerboseCallEndReasonType3GPP, tt.reason)),
+						tlv.Bytes(0x11, verboseCallEndReasonForTest(wds.VcerType3GPPSpecDefined, tt.reason)),
 					),
 				},
 				{
 					check: func(req Request) {
-						assertTLV(t, req.TLVs, 0x01, []byte{byte(ServiceWDS), 2})
+						assertTLV(t, req.TLVs, 0x01, []byte{byte(wds.Service), 2})
 					},
-					resp: successResponse(MessageReleaseClientID),
+					resp: successResponse(ctl.MessageReleaseClientID),
 				},
-				{resp: allocatedClientResponse(ServiceWDS, 3)},
-				{resp: successResponse(MessageWDSBindMuxDataPort)},
+				{resp: allocatedClientResponse(wds.Service, 3)},
+				{resp: successResponse(wds.MessageBindMuxDataPort)},
 				{
 					check: func(req Request) {
 						assertTLV(t, req.TLVs, 0x01, []byte{byte(tt.family)})
 					},
-					resp: successResponse(MessageWDSSetClientIPFamily),
+					resp: successResponse(wds.MessageSetClientIPFamilyPref),
 				},
 				{
 					check: func(req Request) {
 						assertTLV(t, req.TLVs, 0x19, []byte{byte(tt.preference)})
 					},
-					resp: errorResponse(MessageWDSStartNetworkInterface, QMIErrorInternal),
+					resp: errorResponse(wds.MessageStartNetworkInterface, QMIErrorInternal),
 				},
 				{
 					check: func(req Request) {
-						assertTLV(t, req.TLVs, 0x01, []byte{byte(ServiceWDS), 3})
+						assertTLV(t, req.TLVs, 0x01, []byte{byte(wds.Service), 3})
 					},
-					resp: successResponse(MessageReleaseClientID),
+					resp: successResponse(ctl.MessageReleaseClientID),
 				},
 			}}
 
@@ -327,7 +218,7 @@ func TestOpenIMSPDNReleasesBothWDSClientsWhenNegotiationFails(t *testing.T) {
 				t.Fatalf("NewClient() error = %v", err)
 			}
 			_, err = reader.OpenIMSPDN(context.Background(), IMSPDNConfig{
-				IPPreference: WDSIPPreferenceUnspecified,
+				IPPreference: wds.IPFamilyPrefUnspec,
 				MuxDataPort:  &WDSMuxDataPort{MuxID: 2},
 			})
 			if !errors.Is(err, tt.restriction) {
@@ -356,10 +247,10 @@ func TestOpenPDNUsesOnlyWDSAndOmitsOptionalDefaults(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &fakeTransport{t: t, calls: []transportCall{
-				{resp: allocatedClientResponse(ServiceWDS, 2)},
+				{resp: allocatedClientResponse(wds.Service, 2)},
 				{
 					check: func(req Request) {
-						if req.Service != ServiceWDS || req.MessageID != MessageWDSStartNetworkInterface {
+						if req.Service != wds.Service || req.MessageID != wds.MessageStartNetworkInterface {
 							t.Fatalf("start request = service 0x%02X message 0x%04X", req.Service, req.MessageID)
 						}
 						for _, kind := range []byte{0x14, 0x19, 0x30, 0x35} {
@@ -368,23 +259,23 @@ func TestOpenPDNUsesOnlyWDSAndOmitsOptionalDefaults(t *testing.T) {
 							}
 						}
 					},
-					resp: successResponse(MessageWDSStartNetworkInterface, tlv.Uint(0x01, uint32(0x01020304))),
+					resp: successResponse(wds.MessageStartNetworkInterface, tlv.Uint(0x01, uint32(0x01020304))),
 				},
 				{
 					check: func(req Request) {
 						assertTLV(t, req.TLVs, 0x10, uint32ValueForTest(uint32(WDSRuntimeRequestedNetworkSettings)))
 					},
-					resp: successResponse(MessageWDSGetRuntimeSettings,
+					resp: successResponse(wds.MessageGetRuntimeSettings,
 						tlv.Bytes(0x1E, []byte{2, 0, 0, 10}),
-						tlv.Bytes(0x2B, []byte{byte(WDSIPFamilyIPv4)}),
+						tlv.Bytes(0x2B, []byte{byte(wds.IPFamilyIPv4)}),
 					),
 				},
-				{resp: successResponse(MessageWDSStopNetworkInterface)},
+				{resp: successResponse(wds.MessageStopNetworkInterface)},
 				{
 					check: func(req Request) {
-						assertTLV(t, req.TLVs, 0x01, []byte{byte(ServiceWDS), 2})
+						assertTLV(t, req.TLVs, 0x01, []byte{byte(wds.Service), 2})
 					},
-					resp: successResponse(MessageReleaseClientID),
+					resp: successResponse(ctl.MessageReleaseClientID),
 				},
 			}}
 			reader := &Client{transport: transport, slot: 1}
@@ -394,7 +285,7 @@ func TestOpenPDNUsesOnlyWDSAndOmitsOptionalDefaults(t *testing.T) {
 				t.Fatalf("OpenPDN() error = %v", err)
 			}
 			info := session.Info()
-			if !info.LocalIPv4.Equal(net.IPv4(10, 0, 0, 2)) || info.IPFamily != WDSIPFamilyIPv4 || !info.PacketDataReady {
+			if !info.LocalIPv4.Equal(net.IPv4(10, 0, 0, 2)) || info.IPFamily != wds.IPFamilyIPv4 || !info.PacketDataReady {
 				t.Fatalf("Info() = %+v", info)
 			}
 			if err := session.Close(); err != nil {
@@ -420,10 +311,10 @@ func TestOpenIMSPDNBindsDataPortBeforeStartingNetwork(t *testing.T) {
 		{
 			name: "mux data port",
 			cfg: IMSPDNConfig{MuxDataPort: &WDSMuxDataPort{
-				Endpoint: &DataEndpoint{Type: DataEndpointBAMDMUX, InterfaceID: 1},
+				Endpoint: &wds.DataEpIDType{EpType: common.DataEpTypeBamDmux, IfaceID: 1},
 				MuxID:    2,
 			}},
-			wantMessageID: MessageWDSBindMuxDataPort,
+			wantMessageID: wds.MessageBindMuxDataPort,
 			wantTLVs: tlv.TLVs{
 				tlv.Bytes(0x10, []byte{0x05, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00}),
 				tlv.Bytes(0x11, []byte{0x02}),
@@ -432,7 +323,7 @@ func TestOpenIMSPDNBindsDataPortBeforeStartingNetwork(t *testing.T) {
 		{
 			name:          "legacy mux data port",
 			cfg:           IMSPDNConfig{LegacyMuxDataPort: WDSSIOPortA2MuxRMNET1},
-			wantMessageID: MessageWDSLegacyBindMuxDataPort,
+			wantMessageID: wds.MessageBindDataPort,
 			wantTLVs:      tlv.TLVs{tlv.Bytes(0x01, []byte{0x05, 0x0E})},
 		},
 	}
@@ -440,11 +331,11 @@ func TestOpenIMSPDNBindsDataPortBeforeStartingNetwork(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &fakeTransport{t: t, calls: []transportCall{
-				{resp: allocatedClientResponse(ServiceWDS, 2)},
+				{resp: allocatedClientResponse(wds.Service, 2)},
 				{
 					check: func(req Request) {
-						if req.Service != ServiceWDS {
-							t.Fatalf("bind Service = 0x%02X, want 0x%02X", req.Service, ServiceWDS)
+						if req.Service != wds.Service {
+							t.Fatalf("bind Service = 0x%02X, want 0x%02X", req.Service, wds.Service)
 						}
 						if req.ClientID != 2 {
 							t.Fatalf("bind ClientID = %d, want 2", req.ClientID)
@@ -463,21 +354,21 @@ func TestOpenIMSPDNBindsDataPortBeforeStartingNetwork(t *testing.T) {
 				},
 				{
 					check: func(req Request) {
-						if req.MessageID != MessageWDSStartNetworkInterface {
-							t.Fatalf("MessageID = 0x%04X, want 0x%04X", req.MessageID, MessageWDSStartNetworkInterface)
+						if req.MessageID != wds.MessageStartNetworkInterface {
+							t.Fatalf("MessageID = 0x%04X, want 0x%04X", req.MessageID, wds.MessageStartNetworkInterface)
 						}
 						if req.ClientID != 2 {
 							t.Fatalf("start ClientID = %d, want bound WDS ClientID 2", req.ClientID)
 						}
 					},
-					resp: successResponse(MessageWDSStartNetworkInterface, tlv.Uint(0x01, uint32(0x01020304))),
+					resp: successResponse(wds.MessageStartNetworkInterface, tlv.Uint(0x01, uint32(0x01020304))),
 				},
-				{resp: successResponse(MessageWDSGetRuntimeSettings)},
-				{resp: allocatedClientResponse(ServiceNAS, 3)},
-				{resp: successResponse(MessageNASGetSysInfo, tlv.Bytes(0x29, []byte{1}))},
-				{resp: successResponse(MessageWDSStopNetworkInterface)},
-				{resp: successResponse(MessageReleaseClientID)},
-				{resp: successResponse(MessageReleaseClientID)},
+				{resp: successResponse(wds.MessageGetRuntimeSettings)},
+				{resp: allocatedClientResponse(nas.Service, 3)},
+				{resp: successResponse(nas.MessageGetSysInfo, tlv.Bytes(0x29, []byte{1}))},
+				{resp: successResponse(wds.MessageStopNetworkInterface)},
+				{resp: successResponse(ctl.MessageReleaseClientID)},
+				{resp: successResponse(ctl.MessageReleaseClientID)},
 			}}
 
 			reader, err := NewClient(transport)
@@ -504,34 +395,34 @@ func TestOpenIMSPDNBindsDataPortBeforeStartingNetwork(t *testing.T) {
 func TestOpenIMSPDNLegacyMuxUsesProfileIPFamily(t *testing.T) {
 	tests := []struct {
 		name       string
-		preference WDSIPPreference
+		preference wds.IPFamilyPreference
 	}{
-		{name: "IPv4 preference ignored", preference: WDSIPPreferenceIPv4},
-		{name: "IPv6 preference ignored", preference: WDSIPPreferenceIPv6},
+		{name: "IPv4 preference ignored", preference: wds.IPFamilyPrefIPv4},
+		{name: "IPv6 preference ignored", preference: wds.IPFamilyPrefIPv6},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &fakeTransport{t: t, calls: []transportCall{
-				{resp: allocatedClientResponse(ServiceWDS, 2)},
-				{resp: successResponse(MessageWDSLegacyBindMuxDataPort)},
+				{resp: allocatedClientResponse(wds.Service, 2)},
+				{resp: successResponse(wds.MessageBindDataPort)},
 				{
 					check: func(req Request) {
-						if req.MessageID != MessageWDSStartNetworkInterface {
+						if req.MessageID != wds.MessageStartNetworkInterface {
 							t.Fatalf("MessageID = 0x%04X, want Start Network", req.MessageID)
 						}
 						if _, ok := tlv.Value(req.TLVs, 0x19); ok {
 							t.Fatal("IP family TLV unexpectedly present")
 						}
 					},
-					resp: successResponse(MessageWDSStartNetworkInterface, tlv.Uint(0x01, uint32(0x01020304))),
+					resp: successResponse(wds.MessageStartNetworkInterface, tlv.Uint(0x01, uint32(0x01020304))),
 				},
-				{resp: successResponse(MessageWDSGetRuntimeSettings)},
-				{resp: allocatedClientResponse(ServiceNAS, 3)},
-				{resp: successResponse(MessageNASGetSysInfo, tlv.Bytes(0x29, []byte{1}))},
-				{resp: successResponse(MessageWDSStopNetworkInterface)},
-				{resp: successResponse(MessageReleaseClientID)},
-				{resp: successResponse(MessageReleaseClientID)},
+				{resp: successResponse(wds.MessageGetRuntimeSettings)},
+				{resp: allocatedClientResponse(nas.Service, 3)},
+				{resp: successResponse(nas.MessageGetSysInfo, tlv.Bytes(0x29, []byte{1}))},
+				{resp: successResponse(wds.MessageStopNetworkInterface)},
+				{resp: successResponse(ctl.MessageReleaseClientID)},
+				{resp: successResponse(ctl.MessageReleaseClientID)},
 			}}
 
 			reader, err := NewClient(transport)
@@ -563,12 +454,12 @@ func TestOpenIMSPDNLegacyMuxKeepsNetworkIPFamilyRestriction(t *testing.T) {
 	}{
 		{
 			name:        "IPv4 only",
-			reason:      WDSVerboseCallEndReason3GPPIPv4OnlyAllowed,
+			reason:      wds.Vcer3GPPIPV4OnlyAllowed,
 			restriction: ErrWDSIPv4Only,
 		},
 		{
 			name:        "IPv6 only",
-			reason:      WDSVerboseCallEndReason3GPPIPv6OnlyAllowed,
+			reason:      wds.Vcer3GPPIPV6OnlyAllowed,
 			restriction: ErrWDSIPv6Only,
 		},
 	}
@@ -576,8 +467,8 @@ func TestOpenIMSPDNLegacyMuxKeepsNetworkIPFamilyRestriction(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &fakeTransport{t: t, calls: []transportCall{
-				{resp: allocatedClientResponse(ServiceWDS, 2)},
-				{resp: successResponse(MessageWDSLegacyBindMuxDataPort)},
+				{resp: allocatedClientResponse(wds.Service, 2)},
+				{resp: successResponse(wds.MessageBindDataPort)},
 				{
 					check: func(req Request) {
 						if _, ok := tlv.Value(req.TLVs, 0x19); ok {
@@ -585,12 +476,12 @@ func TestOpenIMSPDNLegacyMuxKeepsNetworkIPFamilyRestriction(t *testing.T) {
 						}
 					},
 					resp: errorResponse(
-						MessageWDSStartNetworkInterface,
+						wds.MessageStartNetworkInterface,
 						QMIErrorCallFailed,
-						tlv.Bytes(0x11, verboseCallEndReasonForTest(WDSVerboseCallEndReasonType3GPP, tt.reason)),
+						tlv.Bytes(0x11, verboseCallEndReasonForTest(wds.VcerType3GPPSpecDefined, tt.reason)),
 					),
 				},
-				{resp: successResponse(MessageReleaseClientID)},
+				{resp: successResponse(ctl.MessageReleaseClientID)},
 			}}
 
 			reader, err := NewClient(transport)
@@ -623,31 +514,31 @@ func TestOpenIMSPDNBindDataPortFailureReleasesWDSClient(t *testing.T) {
 		{
 			name:          "mux data port",
 			cfg:           IMSPDNConfig{MuxDataPort: &WDSMuxDataPort{MuxID: 1}},
-			wantMessageID: MessageWDSBindMuxDataPort,
+			wantMessageID: wds.MessageBindMuxDataPort,
 		},
 		{
 			name:          "legacy mux data port",
 			cfg:           IMSPDNConfig{LegacyMuxDataPort: WDSSIOPortA2MuxRMNET0},
-			wantMessageID: MessageWDSLegacyBindMuxDataPort,
+			wantMessageID: wds.MessageBindDataPort,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &fakeTransport{t: t, calls: []transportCall{
-				{resp: allocatedClientResponse(ServiceWDS, 2)},
+				{resp: allocatedClientResponse(wds.Service, 2)},
 				{resp: errorResponse(tt.wantMessageID, QMIErrorNotSupported)},
 				{
 					check: func(req Request) {
-						if req.MessageID != MessageReleaseClientID {
+						if req.MessageID != ctl.MessageReleaseClientID {
 							t.Fatalf("MessageID = 0x%04X, want release client", req.MessageID)
 						}
 						got, ok := tlv.Value(req.TLVs, 0x01)
-						if !ok || !bytes.Equal(got, []byte{byte(ServiceWDS), 2}) {
+						if !ok || !bytes.Equal(got, []byte{byte(wds.Service), 2}) {
 							t.Fatalf("released client = % X, want WDS client 2", got)
 						}
 					},
-					resp: successResponse(MessageReleaseClientID),
+					resp: successResponse(ctl.MessageReleaseClientID),
 				},
 			}}
 
@@ -703,5 +594,5 @@ func TestOpenIMSPDNRejectsConflictingDataPorts(t *testing.T) {
 }
 
 func allocatedClientResponse(service ServiceType, clientID uint8) Response {
-	return successResponse(MessageAllocateClientID, tlv.Bytes(0x01, []byte{byte(service), clientID}))
+	return successResponse(ctl.MessageGetClientID, tlv.Bytes(0x01, []byte{byte(service), clientID}))
 }

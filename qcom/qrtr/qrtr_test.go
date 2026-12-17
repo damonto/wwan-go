@@ -10,6 +10,9 @@ import (
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/nas"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
 
 type fakeDialer struct {
@@ -75,7 +78,7 @@ func TestOpenUsesDialer(t *testing.T) {
 			}
 			wantService := tt.service
 			if wantService == 0 {
-				wantService = qcom.ServiceUIM
+				wantService = uim.Service
 			}
 			if tt.dialer.service != wantService {
 				t.Fatalf("service = %d, want %d", tt.dialer.service, wantService)
@@ -98,8 +101,8 @@ func TestTransportLazilyOpensMultipleServices(t *testing.T) {
 	}{
 		{
 			name:     "legacy and extended services",
-			services: []qcom.ServiceType{qcom.ServiceWDS, qcom.ServiceNAS, qcom.ServiceWDS, 0x0302},
-			want:     []qcom.ServiceType{qcom.ServiceUIM, qcom.ServiceWDS, qcom.ServiceNAS, 0x0302},
+			services: []qcom.ServiceType{wds.Service, nas.Service, wds.Service, 0x0302},
+			want:     []qcom.ServiceType{uim.Service, wds.Service, nas.Service, 0x0302},
 		},
 	}
 

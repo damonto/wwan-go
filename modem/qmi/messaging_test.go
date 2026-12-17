@@ -13,6 +13,7 @@ import (
 
 	"github.com/damonto/wwan-go/modem/sms"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/wms"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
 
@@ -38,7 +39,7 @@ func TestListMessagesIsolatesMalformedPDUs(t *testing.T) {
 					pdu = tt.secondPDU
 				}
 				transport.stored = append(transport.stored, messagingStoredPDU{
-					ref: qcom.WMSMessageReference{Storage: qcom.WMSStorageNV, Index: uint32(i + 1)},
+					ref: wms.MessageMemoryStorageIdentificationType{StorageType: wms.StorageTypeNv, StorageIndex: uint32(i + 1)},
 					pdu: pdu,
 				})
 			}
@@ -94,7 +95,7 @@ func TestWatchMessagesContinuesAfterMalformedPDU(t *testing.T) {
 	tests := []struct {
 		name         string
 		firstTPDU    []byte
-		ackIndicator qcom.WMSACKIndicator
+		ackIndicator wms.ACKIndicator
 		smsOnIMS     *bool
 		wantText     string
 		wantError    bool
@@ -110,9 +111,19 @@ func TestWatchMessagesContinuesAfterMalformedPDU(t *testing.T) {
 		},
 		{name: "undefined extension is acknowledged", firstTPDU: messagingTestPDU([]byte("code \x1b\x00 hash"))[1:], wantText: "code @ hash"},
 		{name: "malformed TPDU is isolated", firstTPDU: []byte{0}, wantError: true},
-		{name: "transfer route without ACK", firstTPDU: messagingTestPDU([]byte("hello"))[1:], ackIndicator: qcom.WMSACKNotRequired, wantText: "hello"},
+		{
+			name:         "transfer route without ACK",
+			firstTPDU:    messagingTestPDU([]byte("hello"))[1:],
+			ackIndicator: wms.ACKIndicatorDoNotSendACK,
+			wantText:     "hello",
+		},
 		{name: "ACK preserves IMS route", firstTPDU: messagingTestPDU([]byte("hello"))[1:], smsOnIMS: &imsEnabled, wantText: "hello"},
-		{name: "ACK preserves circuit switched route", firstTPDU: messagingTestPDU([]byte("hello"))[1:], smsOnIMS: &imsDisabled, wantText: "hello"},
+		{
+			name:      "ACK preserves circuit switched route",
+			firstTPDU: messagingTestPDU([]byte("hello"))[1:],
+			smsOnIMS:  &imsDisabled,
+			wantText:  "hello",
+		},
 		{name: "negative ACK preserves IMS route", firstTPDU: []byte{0}, smsOnIMS: &imsEnabled, wantError: true},
 	}
 	for _, tt := range tests {
@@ -135,7 +146,7 @@ func TestWatchMessagesContinuesAfterMalformedPDU(t *testing.T) {
 			}
 			for i, pdu := range [][]byte{tt.firstTPDU, messagingTestPDU([]byte("next message"))[1:]} {
 				payload := binary.LittleEndian.AppendUint32([]byte{byte(tt.ackIndicator)}, uint32(i+1))
-				payload = append(payload, byte(qcom.WMSMessageFormatGWPointToPoint))
+				payload = append(payload, byte(wms.MessageFormatGWPp))
 				payload = binary.LittleEndian.AppendUint16(payload, uint16(len(pdu)))
 				payload = append(payload, pdu...)
 				tlvs := tlv.TLVs{tlv.Bytes(0x11, payload)}
@@ -147,7 +158,7 @@ func TestWatchMessagesContinuesAfterMalformedPDU(t *testing.T) {
 					tlvs = append(tlvs, tlv.Uint(0x16, value))
 				}
 				transport.emit(qcom.Indication{
-					Service: qcom.ServiceWMS, MessageID: qcom.MessageWMSEventReport,
+					Service: wms.Service, MessageID: wms.MessageSetEventReport,
 					TLVs: tlvs,
 				})
 				select {
@@ -180,14 +191,14 @@ func TestWatchMessagesContinuesAfterMalformedPDU(t *testing.T) {
 				}
 			}
 			wantACKs := []bool{!tt.wantError, true}
-			if tt.ackIndicator == qcom.WMSACKNotRequired {
+			if tt.ackIndicator == wms.ACKIndicatorDoNotSendACK {
 				wantACKs = nil
 			}
 			if got, want := transport.ackResults(), wantACKs; !slices.Equal(got, want) {
 				t.Errorf("ACK success values = %v, want %v", got, want)
 			}
 			for i, ack := range transport.acknowledgements() {
-				if ack.TransactionID != uint32(i+1) || ack.Protocol != qcom.WMSMessageProtocolWCDMA {
+				if ack.TransactionID != uint32(i+1) || ack.Protocol != wms.MessageProtocolWCDMA {
 					t.Errorf("ACK context = %+v, want transaction %d and WCDMA", ack, i+1)
 				}
 				if (ack.SMSOnIMS == nil) != (tt.smsOnIMS == nil) || ack.SMSOnIMS != nil && *ack.SMSOnIMS != *tt.smsOnIMS {
@@ -223,19 +234,19 @@ func TestWatchMessagesAcknowledgesOnlyTransferRoutes(t *testing.T) {
 		{
 			name:     "stored message",
 			kind:     0x10,
-			payload:  []byte{byte(qcom.WMSStorageNV), 1, 0, 0, 0},
+			payload:  []byte{byte(wms.StorageTypeNv), 1, 0, 0, 0},
 			wantACKs: 0,
 		},
 		{
 			name:     "transfer route",
 			kind:     0x11,
-			payload:  []byte{byte(qcom.WMSACKRequired), 1, 0, 0, 0, byte(qcom.WMSMessageFormatGWPointToPoint), 1, 0, 0},
+			payload:  []byte{byte(wms.ACKIndicatorSendACK), 1, 0, 0, 0, byte(wms.MessageFormatGWPp), 1, 0, 0},
 			wantACKs: 1,
 		},
 		{
 			name:     "transfer route without ACK",
 			kind:     0x11,
-			payload:  []byte{byte(qcom.WMSACKNotRequired), 1, 0, 0, 0, byte(qcom.WMSMessageFormatGWPointToPoint), 1, 0, 0},
+			payload:  []byte{byte(wms.ACKIndicatorDoNotSendACK), 1, 0, 0, 0, byte(wms.MessageFormatGWPp), 1, 0, 0},
 			wantACKs: 0,
 		},
 	}
@@ -258,8 +269,8 @@ func TestWatchMessagesAcknowledgesOnlyTransferRoutes(t *testing.T) {
 			}
 
 			transport.emit(qcom.Indication{
-				Service:   qcom.ServiceWMS,
-				MessageID: qcom.MessageWMSEventReport,
+				Service:   wms.Service,
+				MessageID: wms.MessageSetEventReport,
 				TLVs:      tlv.TLVs{tlv.Bytes(tt.kind, tt.payload)},
 			})
 
@@ -283,18 +294,18 @@ type messagingTestTransport struct {
 	mu          sync.Mutex
 	indications chan qcom.Indication
 	acks        int
-	ackRequests []qcom.WMSACKRequest
+	ackRequests []testACK
 	stored      []messagingStoredPDU
 	readErr     error
 }
 
 type messagingStoredPDU struct {
-	ref qcom.WMSMessageReference
+	ref wms.MessageMemoryStorageIdentificationType
 	pdu []byte
 }
 
 func (t *messagingTestTransport) QMIService() qcom.ServiceType {
-	return qcom.ServiceWMS
+	return wms.Service
 }
 
 func (t *messagingTestTransport) Do(ctx context.Context, req qcom.Request) (qcom.Response, error) {
@@ -303,15 +314,15 @@ func (t *messagingTestTransport) Do(ctx context.Context, req qcom.Request) (qcom
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if req.MessageID == qcom.MessageWMSSendACK {
+	if req.MessageID == wms.MessageSendACK {
 		t.acks++
 		value, ok := tlv.Value(req.TLVs, 0x01)
 		if !ok || len(value) != 6 {
 			return qcom.Response{}, errors.New("invalid ACK info")
 		}
-		ack := qcom.WMSACKRequest{
+		ack := testACK{
 			TransactionID: binary.LittleEndian.Uint32(value[:4]),
-			Protocol:      qcom.WMSMessageProtocol(value[4]),
+			Protocol:      wms.MessageProtocol(value[4]),
 			Success:       value[5] != 0,
 		}
 		if value, ok := tlv.Value(req.TLVs, 0x12); ok {
@@ -331,22 +342,22 @@ func (t *messagingTestTransport) Do(ctx context.Context, req qcom.Request) (qcom
 		MessageID:     req.MessageID,
 		TLVs:          tlv.TLVs{tlv.Bytes(0x02, []byte{0, 0, 0, 0})},
 	}
-	if req.MessageID == qcom.MessageWMSListMessages {
+	if req.MessageID == wms.MessageListMessages {
 		value, ok := tlv.Value(req.TLVs, 0x01)
 		if !ok || len(value) != 1 {
 			return qcom.Response{}, errors.New("invalid message storage")
 		}
 		listed := make([]byte, 4)
 		for _, message := range t.stored {
-			if message.ref.Storage == qcom.WMSStorage(value[0]) {
-				listed = binary.LittleEndian.AppendUint32(listed, message.ref.Index)
-				listed = append(listed, byte(qcom.WMSTagMTNotRead))
+			if message.ref.StorageType == wms.StorageType(value[0]) {
+				listed = binary.LittleEndian.AppendUint32(listed, message.ref.StorageIndex)
+				listed = append(listed, byte(wms.TagTypeMtNotRead))
 			}
 		}
 		binary.LittleEndian.PutUint32(listed, uint32((len(listed)-4)/5))
 		response.TLVs = append(response.TLVs, tlv.Bytes(0x01, listed))
 	}
-	if req.MessageID == qcom.MessageWMSRawRead {
+	if req.MessageID == wms.MessageRawRead {
 		if t.readErr != nil {
 			return qcom.Response{}, t.readErr
 		}
@@ -356,20 +367,18 @@ func (t *messagingTestTransport) Do(ctx context.Context, req qcom.Request) (qcom
 			if !ok {
 				return qcom.Response{}, errors.New("missing message reference")
 			}
-			var ref qcom.WMSMessageReference
-			if err := ref.UnmarshalBinary(value); err != nil {
-				return qcom.Response{}, err
+			if len(value) != 5 {
+				return qcom.Response{}, errors.New("invalid reference")
 			}
+			ref := wms.MessageMemoryStorageIdentificationType{StorageType: wms.StorageType(value[0]), StorageIndex: binary.LittleEndian.Uint32(value[1:])}
 			index := slices.IndexFunc(t.stored, func(message messagingStoredPDU) bool { return message.ref == ref })
 			if index < 0 {
 				return qcom.Response{}, errors.New("stored message not found")
 			}
 			pdu = t.stored[index].pdu
 		}
-		value, err := (qcom.WMSRawMessage{Tag: qcom.WMSTagMTNotRead, Format: qcom.WMSMessageFormatGWPointToPoint, Data: pdu}).MarshalBinary()
-		if err != nil {
-			return qcom.Response{}, err
-		}
+		value := binary.LittleEndian.AppendUint16([]byte{byte(wms.TagTypeMtNotRead), byte(wms.MessageFormatGWPp)}, uint16(len(pdu)))
+		value = append(value, pdu...)
 		response.TLVs = append(response.TLVs, tlv.Bytes(0x01, value))
 	}
 	return response, nil
@@ -410,10 +419,17 @@ func (t *messagingTestTransport) ackResults() []bool {
 	return results
 }
 
-func (t *messagingTestTransport) acknowledgements() []qcom.WMSACKRequest {
+func (t *messagingTestTransport) acknowledgements() []testACK {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return slices.Clone(t.ackRequests)
 }
 
 func (t *messagingTestTransport) Close() error { return nil }
+
+type testACK struct {
+	TransactionID uint32
+	Protocol      wms.MessageProtocol
+	Success       bool
+	SMSOnIMS      *bool
+}

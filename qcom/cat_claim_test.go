@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/damonto/wwan-go/qcom/idl/cat2"
+	"github.com/damonto/wwan-go/qcom/idl/ctl"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
 
@@ -32,7 +34,7 @@ func TestCATServiceState(t *testing.T) {
 			},
 		},
 		{
-			name: "missing optional masks",
+			name: "missing optional masks", tlvs: tlv.TLVs{tlv.Bytes(1, make([]byte, 8))},
 			want: CATServiceState{},
 		},
 	}
@@ -41,17 +43,17 @@ func TestCATServiceState(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &fakeTransport{t: t, calls: []transportCall{{
 				check: func(req Request) {
-					if req.Service != ServiceCAT2 || req.ClientID != 7 || req.MessageID != MessageCATGetServiceState {
+					if req.Service != cat2.Service || req.ClientID != 7 || req.MessageID != cat2.MessageGetServiceState {
 						t.Fatalf("request = %+v", req)
 					}
 				},
-				resp: successResponse(MessageCATGetServiceState, tt.tlvs...),
+				resp: successResponse(cat2.MessageGetServiceState, tt.tlvs...),
 			}}}
 			reader := &Client{
 				transport:  transport,
 				slot:       1,
-				catService: ServiceCAT2,
-				clientIDs:  map[ServiceType]uint8{ServiceCAT2: 7},
+				catService: cat2.Service,
+				clientIDs:  map[ServiceType]uint8{cat2.Service: 7},
 			}
 
 			got, err := NewCAT(reader).ServiceState(context.Background())
@@ -80,15 +82,15 @@ func TestCATForceClaimEvents(t *testing.T) {
 			clientID: 7,
 			calls: []transportCall{{
 				check: func(req Request) {
-					if req.Service != ServiceCAT2 || req.ClientID != 7 || req.MessageID != MessageCATSetEventReport {
+					if req.Service != cat2.Service || req.ClientID != 7 || req.MessageID != cat2.MessageSetEventReport {
 						t.Fatalf("request = %+v", req)
 					}
 					assertTLV(t, req.TLVs, 0x10, []byte{0x01, 0x00, 0x00, 0x00})
 					assertTLV(t, req.TLVs, 0x12, []byte{0x01})
 				},
-				resp: successResponse(MessageCATSetEventReport),
+				resp: successResponse(cat2.MessageSetEventReport),
 			}},
-			want:       CATEventClaim{Service: ServiceCAT2, ClientID: 7},
+			want:       CATEventClaim{Service: cat2.Service, ClientID: 7},
 			wantCalls:  1,
 			wantCatCID: 7,
 		},
@@ -97,39 +99,39 @@ func TestCATForceClaimEvents(t *testing.T) {
 			clientID: 5,
 			calls: []transportCall{
 				{
-					resp: errorResponse(MessageCATSetEventReport, QMIErrorInvalidOperation, tlv.Uint(0x10, uint32(0x01))),
+					resp: errorResponse(cat2.MessageSetEventReport, QMIErrorInvalidOperation, tlv.Uint(0x10, uint32(0x01))),
 				},
 				{
 					check: func(req Request) {
-						if req.MessageID != MessageCATGetServiceState {
-							t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, MessageCATGetServiceState)
+						if req.MessageID != cat2.MessageGetServiceState {
+							t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, cat2.MessageGetServiceState)
 						}
 					},
-					resp: successResponse(MessageCATGetServiceState, tlv.Bytes(0x01, encodeCATMasks(0x01, 0x00))),
+					resp: successResponse(cat2.MessageGetServiceState, tlv.Bytes(0x01, encodeCATMasks(0x01, 0x00))),
 				},
 				{
 					check: func(req Request) {
-						if req.Service != ServiceCAT2 || req.ClientID != 1 || req.MessageID != MessageCATGetServiceState {
+						if req.Service != cat2.Service || req.ClientID != 1 || req.MessageID != cat2.MessageGetServiceState {
 							t.Fatalf("request = %+v", req)
 						}
 					},
-					resp: successResponse(MessageCATGetServiceState, tlv.Bytes(0x01, encodeCATMasks(0x01, 0x01))),
+					resp: successResponse(cat2.MessageGetServiceState, tlv.Bytes(0x01, encodeCATMasks(0x01, 0x01))),
 				},
 				{
 					check: func(req Request) {
-						if req.Service != ServiceControl || req.MessageID != MessageReleaseClientID {
+						if req.Service != ctl.Service || req.MessageID != ctl.MessageReleaseClientID {
 							t.Fatalf("request = %+v", req)
 						}
-						assertTLV(t, req.TLVs, 0x01, []byte{byte(ServiceCAT2), 1})
+						assertTLV(t, req.TLVs, 0x01, []byte{byte(cat2.Service), 1})
 					},
-					resp: successResponse(MessageReleaseClientID),
+					resp: successResponse(ctl.MessageReleaseClientID),
 				},
 				{
-					resp: successResponse(MessageCATSetEventReport),
+					resp: successResponse(cat2.MessageSetEventReport),
 				},
 			},
 			want: CATEventClaim{
-				Service:          ServiceCAT2,
+				Service:          cat2.Service,
 				ClientID:         5,
 				ReleasedClientID: 1,
 				StateBefore:      CATServiceState{RawGlobalMask: 1},
@@ -142,58 +144,58 @@ func TestCATForceClaimEvents(t *testing.T) {
 			clientID: 1,
 			calls: []transportCall{
 				{
-					resp: errorResponse(MessageCATSetEventReport, QMIErrorInvalidOperation, tlv.Uint(0x10, uint32(0x01))),
+					resp: errorResponse(cat2.MessageSetEventReport, QMIErrorInvalidOperation, tlv.Uint(0x10, uint32(0x01))),
 				},
 				{
-					resp: successResponse(MessageCATGetServiceState, tlv.Bytes(0x01, encodeCATMasks(0x01, 0x00))),
-				},
-				{
-					check: func(req Request) {
-						if req.Service != ServiceCAT2 || req.ClientID != 2 || req.MessageID != MessageCATGetServiceState {
-							t.Fatalf("request = %+v", req)
-						}
-					},
-					resp: successResponse(MessageCATGetServiceState, tlv.Bytes(0x01, encodeCATMasks(0x01, 0x00))),
+					resp: successResponse(cat2.MessageGetServiceState, tlv.Bytes(0x01, encodeCATMasks(0x01, 0x00))),
 				},
 				{
 					check: func(req Request) {
-						if req.Service != ServiceCAT2 || req.ClientID != 3 || req.MessageID != MessageCATGetServiceState {
+						if req.Service != cat2.Service || req.ClientID != 2 || req.MessageID != cat2.MessageGetServiceState {
 							t.Fatalf("request = %+v", req)
 						}
 					},
-					resp: successResponse(MessageCATGetServiceState, tlv.Bytes(0x01, encodeCATMasks(0x01, 0x00))),
+					resp: successResponse(cat2.MessageGetServiceState, tlv.Bytes(0x01, encodeCATMasks(0x01, 0x00))),
 				},
 				{
 					check: func(req Request) {
-						if req.Service != ServiceCAT2 || req.ClientID != 4 || req.MessageID != MessageCATGetServiceState {
+						if req.Service != cat2.Service || req.ClientID != 3 || req.MessageID != cat2.MessageGetServiceState {
 							t.Fatalf("request = %+v", req)
 						}
 					},
-					resp: successResponse(MessageCATGetServiceState, tlv.Bytes(0x01, encodeCATMasks(0x01, 0x00))),
+					resp: successResponse(cat2.MessageGetServiceState, tlv.Bytes(0x01, encodeCATMasks(0x01, 0x00))),
 				},
 				{
 					check: func(req Request) {
-						if req.Service != ServiceCAT2 || req.ClientID != 5 || req.MessageID != MessageCATGetServiceState {
+						if req.Service != cat2.Service || req.ClientID != 4 || req.MessageID != cat2.MessageGetServiceState {
 							t.Fatalf("request = %+v", req)
 						}
 					},
-					resp: successResponse(MessageCATGetServiceState, tlv.Bytes(0x01, encodeCATMasks(0x01, 0x01))),
+					resp: successResponse(cat2.MessageGetServiceState, tlv.Bytes(0x01, encodeCATMasks(0x01, 0x00))),
 				},
 				{
 					check: func(req Request) {
-						if req.Service != ServiceControl || req.MessageID != MessageReleaseClientID {
+						if req.Service != cat2.Service || req.ClientID != 5 || req.MessageID != cat2.MessageGetServiceState {
 							t.Fatalf("request = %+v", req)
 						}
-						assertTLV(t, req.TLVs, 0x01, []byte{byte(ServiceCAT2), 5})
 					},
-					resp: successResponse(MessageReleaseClientID),
+					resp: successResponse(cat2.MessageGetServiceState, tlv.Bytes(0x01, encodeCATMasks(0x01, 0x01))),
 				},
 				{
-					resp: successResponse(MessageCATSetEventReport),
+					check: func(req Request) {
+						if req.Service != ctl.Service || req.MessageID != ctl.MessageReleaseClientID {
+							t.Fatalf("request = %+v", req)
+						}
+						assertTLV(t, req.TLVs, 0x01, []byte{byte(cat2.Service), 5})
+					},
+					resp: successResponse(ctl.MessageReleaseClientID),
+				},
+				{
+					resp: successResponse(cat2.MessageSetEventReport),
 				},
 			},
 			want: CATEventClaim{
-				Service:          ServiceCAT2,
+				Service:          cat2.Service,
 				ClientID:         1,
 				ReleasedClientID: 5,
 				StateBefore:      CATServiceState{RawGlobalMask: 1},
@@ -206,10 +208,10 @@ func TestCATForceClaimEvents(t *testing.T) {
 			clientID: 3,
 			calls: []transportCall{
 				{
-					resp: errorResponse(MessageCATSetEventReport, QMIErrorInvalidOperation),
+					resp: errorResponse(cat2.MessageSetEventReport, QMIErrorInvalidOperation),
 				},
 				{
-					resp: successResponse(MessageReleaseClientID),
+					resp: successResponse(ctl.MessageReleaseClientID),
 				},
 			},
 			wantErr:    true,
@@ -224,8 +226,8 @@ func TestCATForceClaimEvents(t *testing.T) {
 			reader := &Client{
 				transport:  transport,
 				slot:       1,
-				catService: ServiceCAT2,
-				clientIDs:  map[ServiceType]uint8{ServiceCAT2: tt.clientID},
+				catService: cat2.Service,
+				clientIDs:  map[ServiceType]uint8{cat2.Service: tt.clientID},
 			}
 
 			got, err := NewCAT(reader).ForceClaimEvents(context.Background(), CATEventClaimConfig{RawMask: 1})
@@ -275,21 +277,21 @@ func TestCATForceClaimCommandsSubscribesBeforeClaim(t *testing.T) {
 								if !subscribed {
 									t.Fatal("CAT event registration started before indication subscription")
 								}
-								if req.MessageID != MessageCATSetEventReport {
-									t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, MessageCATSetEventReport)
+								if req.MessageID != cat2.MessageSetEventReport {
+									t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, cat2.MessageSetEventReport)
 								}
 							},
-							resp: successResponse(MessageCATSetEventReport),
+							resp: successResponse(cat2.MessageSetEventReport),
 						},
 						{
 							check: func(req Request) {
-								if req.MessageID != MessageReleaseClientID {
-									t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, MessageReleaseClientID)
+								if req.MessageID != ctl.MessageReleaseClientID {
+									t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, ctl.MessageReleaseClientID)
 								}
 								close(releaseStarted)
 								<-allowRelease
 							},
-							resp: successResponse(MessageReleaseClientID),
+							resp: successResponse(ctl.MessageReleaseClientID),
 						},
 					},
 				},
@@ -297,8 +299,8 @@ func TestCATForceClaimCommandsSubscribesBeforeClaim(t *testing.T) {
 			client := &Client{
 				transport:  transport,
 				slot:       1,
-				catService: ServiceCAT2,
-				clientIDs:  map[ServiceType]uint8{ServiceCAT2: 7},
+				catService: cat2.Service,
+				clientIDs:  map[ServiceType]uint8{cat2.Service: 7},
 			}
 
 			ctx, cancel := context.WithCancel(context.Background())
@@ -307,7 +309,7 @@ func TestCATForceClaimCommandsSubscribesBeforeClaim(t *testing.T) {
 				cancel()
 				t.Fatalf("ForceClaimCommands() error = %v", err)
 			}
-			if claim.Service != ServiceCAT2 || claim.ClientID != 7 {
+			if claim.Service != cat2.Service || claim.ClientID != 7 {
 				cancel()
 				t.Fatalf("ForceClaimCommands() claim = %+v", claim)
 			}
@@ -348,7 +350,7 @@ func TestCATForceClaimCommandsSubscribesBeforeClaim(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Fatal("timed out waiting for commands to close")
 			}
-			if _, ok := client.clientIDs[ServiceCAT2]; ok {
+			if _, ok := client.clientIDs[cat2.Service]; ok {
 				t.Fatal("CAT client is still retained after commands closed")
 			}
 		})

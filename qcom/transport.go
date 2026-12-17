@@ -6,8 +6,18 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/damonto/wwan-go/qcom/idl/ctl"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
+
+// ErrClientIDRevoked means CTL invalidated a client ID. The outcome of an
+// interrupted transaction is unknown, so the client must not replay it.
+var ErrClientIDRevoked = errors.New("QMI client ID revoked")
+
+func (c *Client) revokedLocked(service ServiceType, id uint8) bool {
+	tr, ok := c.transport.(interface{ ClientIDRevoked(ServiceType, uint8) bool })
+	return ok && tr.ClientIDRevoked(service, id)
+}
 
 var (
 	errClientClosed               = errors.New("QCOM client is closed")
@@ -32,29 +42,6 @@ func RequestDeadline(ctx context.Context, timeout time.Duration) (time.Time, boo
 		return time.Time{}, false
 	}
 	return time.Now().Add(timeout), true
-}
-
-func (c *Client) withServiceClient(ctx context.Context, service ServiceType, fn func(uint8) error) error {
-	clientID, err := c.serviceClientID(ctx, service)
-	if err != nil {
-		return err
-	}
-
-	err = fn(clientID)
-	if !errors.Is(err, QMIErrorInvalidClientID) {
-		return err
-	}
-
-	// A modem reset invalidates allocated CIDs. Forget only the stale CID and
-	// retry once; resetting the whole shared QMI endpoint would disrupt peers.
-	if !c.forgetServiceClientID(ctx, service, clientID) {
-		return err
-	}
-	clientID, allocateErr := c.serviceClientID(ctx, service)
-	if allocateErr != nil {
-		return errors.Join(err, allocateErr)
-	}
-	return fn(clientID)
 }
 
 func (c *Client) serviceClientID(ctx context.Context, service ServiceType) (uint8, error) {
@@ -82,7 +69,10 @@ func (c *Client) serviceClientIDLocked(ctx context.Context, service ServiceType)
 	}
 
 	if clientID := c.clientIDs[service]; clientID != 0 {
-		return clientID, nil
+		if !c.revokedLocked(service, clientID) {
+			return clientID, nil
+		}
+		c.invalidateClientIDLocked(service, clientID)
 	}
 
 	clientID, err := c.allocateServiceClientIDLocked(ctx, service)
@@ -112,23 +102,16 @@ func (c *Client) transportClientIDLocked(
 	return transport.ClientID(requestCtx, service)
 }
 
-func (c *Client) forgetServiceClientID(ctx context.Context, service ServiceType, clientID uint8) bool {
-	if err := c.mu.LockContext(ctx); err != nil {
+// A newly allocated CID can have the same numeric value as its predecessor.
+// Discard the subscriptions and registrations owned by the old allocation.
+func (c *Client) invalidateClientIDLocked(service ServiceType, cid uint8) bool {
+	if cid == 0 || c.clientIDs[service] != cid || transportManagesClientIDs(c.transport) {
 		return false
 	}
-	defer c.mu.Unlock()
-	if transportManagesClientIDs(c.transport) {
-		return false
-	}
-	if c.clientIDs[service] == clientID {
-		delete(c.clientIDs, service)
-	}
-	c.forgetAllocatedClientIDLocked(service, clientID)
+	c.stopWatchesLocked(service)
+	delete(c.clientIDs, service)
+	c.forgetAllocatedClientIDLocked(service, cid)
 	return true
-}
-
-func (c *Client) uimClientID(ctx context.Context) (uint8, error) {
-	return c.serviceClientID(ctx, ServiceUIM)
 }
 
 func (c *Client) allocateServiceClientID(ctx context.Context, service ServiceType) (uint8, error) {
@@ -169,15 +152,29 @@ func (c *Client) allocateServiceClientIDLocked(ctx context.Context, service Serv
 		return 0, err
 	}
 
+	// Do not let a modem recycle a dedicated session's numeric ID until
+	// the owner has closed the stale session. Cached IDs have no such owner.
+	for addr := range c.allocatedClientIDs {
+		if addr.service != service || !c.revokedLocked(service, addr.clientID) {
+			continue
+		}
+		if c.clientIDs[service] != addr.clientID {
+			return 0, ErrClientIDRevoked
+		}
+		c.invalidateClientIDLocked(service, addr.clientID)
+	}
+
 	// CID allocation transfers ownership. Once started, settle the transaction
 	// under a bounded internal timeout even if the caller goes away. The QMUX
 	// transport treats a written-but-unanswered allocation as terminal so the
 	// next direct core synchronizes the control point before allocating again.
 	requestCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), clientIDRequestTimeout)
 	defer cancel()
-	resp, err := c.sendRequest(requestCtx, ServiceControl, 0, MessageAllocateClientID, tlv.TLVs{
-		tlv.Uint(0x01, uint8(service)),
-	}, clientIDRequestTimeout)
+	values, err := (&ctl.GetClientIDRequest{QMISvcType: uint8(service)}).MarshalTLVs()
+	if err != nil {
+		return 0, err
+	}
+	resp, err := c.sendRequest(requestCtx, ctl.Service, 0, ctl.MessageGetClientID, values, clientIDRequestTimeout)
 	if err != nil {
 		return 0, err
 	}
@@ -185,17 +182,14 @@ func (c *Client) allocateServiceClientIDLocked(ctx context.Context, service Serv
 		return 0, err
 	}
 
-	value, ok := tlv.Value(resp.TLVs, 0x01)
-	if !ok {
-		return 0, errors.New("allocating QMI client ID: allocated client TLV missing")
+	var allocation ctl.GetClientIDResponse
+	if err := allocation.UnmarshalTLVs(resp.TLVs); err != nil {
+		return 0, fmt.Errorf("allocating QMI client ID: %w", err)
 	}
-	if len(value) != 2 {
-		return 0, fmt.Errorf("allocating QMI client ID: allocated client TLV length %d, want 2", len(value))
-	}
-	allocatedService := ServiceType(value[0])
-	clientID := value[1]
-	if clientID == 0 {
-		return 0, errors.New("allocating QMI client ID: modem returned reserved client ID 0")
+	allocatedService := ServiceType(allocation.SvcClientID.QMISvcType)
+	clientID := allocation.SvcClientID.ClientID
+	if clientID == 0 || clientID == 0xff {
+		return 0, fmt.Errorf("allocating QMI client ID: modem returned reserved client ID %d", clientID)
 	}
 	if allocatedService != service {
 		mismatchErr := fmt.Errorf(
@@ -233,9 +227,15 @@ func (c *Client) releaseServiceClientIDLocked(ctx context.Context, service Servi
 	if service > 0xff {
 		return fmt.Errorf("releasing QMI client ID: service 0x%X exceeds QMUX 8-bit limit", service)
 	}
-	resp, err := c.sendRequest(ctx, ServiceControl, 0, MessageReleaseClientID, tlv.TLVs{
-		tlv.Bytes(0x01, []byte{byte(service), clientID}),
-	}, DefaultRequestTimeout)
+	values, err := (&ctl.ReleaseClientIDRequest{SvcClientID: ctl.SvcClidType{QMISvcType: uint8(service), ClientID: clientID}}).MarshalTLVs()
+	if err != nil {
+		return err
+	}
+	resp, err := c.sendRequest(ctx, ctl.Service, 0, ctl.MessageReleaseClientID, values, DefaultRequestTimeout)
+	if errors.Is(err, ErrClientIDRevoked) {
+		c.forgetAllocatedClientIDLocked(service, clientID)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -267,9 +267,15 @@ func (c *Client) releaseServiceClientIDForCloseLocked(
 	if service > 0xff {
 		return fmt.Errorf("releasing QMI client ID: service 0x%X exceeds QMUX 8-bit limit", service)
 	}
-	resp, err := c.sendCloseRequest(ctx, ServiceControl, 0, MessageReleaseClientID, tlv.TLVs{
-		tlv.Bytes(0x01, []byte{byte(service), clientID}),
-	}, DefaultRequestTimeout)
+	values, err := (&ctl.ReleaseClientIDRequest{SvcClientID: ctl.SvcClidType{QMISvcType: uint8(service), ClientID: clientID}}).MarshalTLVs()
+	if err != nil {
+		return err
+	}
+	resp, err := c.sendCloseRequest(ctx, ctl.Service, 0, ctl.MessageReleaseClientID, values, DefaultRequestTimeout)
+	if errors.Is(err, ErrClientIDRevoked) {
+		c.forgetAllocatedClientIDLocked(service, clientID)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -278,34 +284,6 @@ func (c *Client) releaseServiceClientIDForCloseLocked(
 		return nil
 	}
 	return err
-}
-
-func (c *Client) request(
-	ctx context.Context,
-	id MessageID,
-	tlvs tlv.TLVs,
-) (Response, error) {
-	return c.requestWithTimeout(ctx, id, tlvs, DefaultRequestTimeout)
-}
-
-func (c *Client) requestWithTimeout(
-	ctx context.Context,
-	id MessageID,
-	tlvs tlv.TLVs,
-	timeout time.Duration,
-) (Response, error) {
-	if err := c.mu.LockContext(ctx); err != nil {
-		return Response{}, err
-	}
-	defer c.mu.Unlock()
-	if !c.isOpenLocked() {
-		return Response{}, errClientClosed
-	}
-	clientID, err := c.serviceClientIDLocked(ctx, ServiceUIM)
-	if err != nil {
-		return Response{}, err
-	}
-	return c.sendRequest(ctx, ServiceUIM, clientID, id, tlvs, timeout)
 }
 
 func (c *Client) requestService(
@@ -427,13 +405,17 @@ func (c *Client) sendRequest(
 
 // doRequest assumes c.mu is held and c.transport is live.
 func (c *Client) doRequest(ctx context.Context, req Request) (Response, error) {
-	cancelOnClose := req.Service != ServiceControl || req.MessageID != MessageAllocateClientID
+	return c.doRequestOn(ctx, req, c.transport.Do)
+}
+
+func (c *Client) doRequestOn(ctx context.Context, req Request, do func(context.Context, Request) (Response, error)) (Response, error) {
+	cancelOnClose := req.Service != ctl.Service || req.MessageID != ctl.MessageGetClientID
 	requestCtx, finish, err := c.beginRequest(ctx, cancelOnClose)
 	if err != nil {
 		return Response{}, err
 	}
 	defer finish()
-	return c.transport.Do(requestCtx, req)
+	return do(requestCtx, req)
 }
 
 // sendCloseRequest is reserved for Close after it has canceled normal work and

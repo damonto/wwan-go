@@ -10,6 +10,10 @@ import (
 	"strings"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/common"
+	"github.com/damonto/wwan-go/qcom/idl/dpm"
+	"github.com/damonto/wwan-go/qcom/idl/wda"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
 
 const (
@@ -17,10 +21,10 @@ const (
 	ipaDownlinkMaxSize      uint32 = 32768
 )
 
-var ipaAggregationProtocols = [...]qcom.WDAAggregationProtocol{
-	qcom.WDAAggregationQMAPv5,
-	qcom.WDAAggregationQMAPv4,
-	qcom.WDAAggregationQMAP,
+var ipaAggregationProtocols = [...]wda.UlDataAggProtocol{
+	wda.UlDataAggQmapV5Enabled,
+	wda.UlDataAggQmapV4Enabled,
+	wda.UlDataAggQmapEnabled,
 }
 
 func (b *Backend) prepareIPALink(ctx context.Context, port Port) (*rmnetLink, error) {
@@ -31,9 +35,9 @@ func (b *Backend) prepareIPALink(ctx context.Context, port Port) (*rmnetLink, er
 	b.ipaMu.Lock()
 	defer b.ipaMu.Unlock()
 
-	endpoint := qcom.DataEndpoint{
-		Type:        qcom.DataEndpointEmbedded,
-		InterfaceID: port.QMIEndpoint.InterfaceNumber,
+	endpoint := wds.DataEpIDType{
+		EpType:  common.DataEpTypeEmbedded,
+		IfaceID: port.QMIEndpoint.InterfaceNumber,
 	}
 	if _, ready := b.ipaReady[port.Name]; !ready {
 		if err := b.openIPADPMPort(ctx, port.SysPath, endpoint); err != nil {
@@ -59,30 +63,28 @@ func (b *Backend) prepareIPALink(ctx context.Context, port Port) (*rmnetLink, er
 	return link, nil
 }
 
-func (b *Backend) openIPADPMPort(ctx context.Context, sysPath string, endpoint qcom.DataEndpoint) error {
+func (b *Backend) openIPADPMPort(ctx context.Context, sysPath string, endpoint wds.DataEpIDType) error {
 	config, ok := ipaDPMConfig(sysPath, endpoint)
 	if !ok {
 		return nil
 	}
-	if err := b.client.DPMOpenPort(ctx, config); err != nil {
+	if _, err := qcom.Call(ctx, b.client, &config); err != nil {
 		return fmt.Errorf("opening IPA DPM port: %w", err)
 	}
 	return nil
 }
 
-func ipaDPMConfig(sysPath string, endpoint qcom.DataEndpoint) (qcom.DPMOpenPortConfig, bool) {
+func ipaDPMConfig(sysPath string, endpoint wds.DataEpIDType) (dpm.OpenPortRequest, bool) {
 	if sysPath == "" {
-		return qcom.DPMOpenPortConfig{}, false
+		return dpm.OpenPortRequest{}, false
 	}
 	txID, txOK := readIPASysfsUint32(filepath.Join(sysPath, "device", "modem", "tx_endpoint_id"))
 	rxID, rxOK := readIPASysfsUint32(filepath.Join(sysPath, "device", "modem", "rx_endpoint_id"))
 	if !txOK || !rxOK || txID == 0 || rxID == 0 {
-		return qcom.DPMOpenPortConfig{}, false
+		return dpm.OpenPortRequest{}, false
 	}
-	return qcom.DPMOpenPortConfig{HardwareDataPorts: []qcom.DPMHardwareDataPort{{
-		Endpoint:     endpoint,
-		ConsumerPipe: txID,
-		ProducerPipe: rxID,
+	return dpm.OpenPortRequest{HardwareDataPortList: &[]dpm.HardwareAcclPortDetails{{
+		EpID: dpm.DataEpIDType{EpType: endpoint.EpType, IfaceID: endpoint.IfaceID}, HardwareEpPair: dpm.EpPairType{ConsumerPipeNum: txID, ProducerPipeNum: rxID},
 	}}}, true
 }
 
@@ -98,7 +100,7 @@ func readIPASysfsUint32(path string) (uint32, bool) {
 	return uint32(value), true
 }
 
-func (b *Backend) configureIPAWDA(ctx context.Context, endpoint qcom.DataEndpoint) error {
+func (b *Backend) configureIPAWDA(ctx context.Context, endpoint wds.DataEpIDType) error {
 	current, useEndpoint, err := b.readIPAWDADataFormat(ctx, endpoint, false)
 	if err != nil {
 		return fmt.Errorf("reading IPA WDA data format: %w", err)
@@ -110,7 +112,7 @@ func (b *Backend) configureIPAWDA(ctx context.Context, endpoint qcom.DataEndpoin
 			return nil
 		}
 
-		updated, err := b.client.SetWDADataFormat(ctx, ipaWDADataFormatConfig(endpoint, protocol, useEndpoint))
+		updated, err := qcom.Call(ctx, b.client, ipaWDADataFormatConfig(endpoint, protocol, useEndpoint))
 		if err != nil {
 			if ctx.Err() != nil {
 				return fmt.Errorf("setting IPA WDA data format: %w", ctx.Err())
@@ -129,7 +131,7 @@ func (b *Backend) configureIPAWDA(ctx context.Context, endpoint qcom.DataEndpoin
 			attempts = append(attempts, setErr)
 			continue
 		}
-		if ipaWDAFormatMatches(updated, protocol) {
+		if ipaWDAFormatMatches((*wda.GetDataFormatResponse)(updated), protocol) {
 			return nil
 		}
 
@@ -143,9 +145,9 @@ func (b *Backend) configureIPAWDA(ctx context.Context, endpoint qcom.DataEndpoin
 		attempts = append(attempts, fmt.Errorf(
 			"setting %s aggregation: modem reported link=%d uplink=%d downlink=%d",
 			ipaAggregationName(protocol),
-			current.LinkLayerProtocol,
-			current.UplinkAggregation,
-			current.DownlinkAggregation,
+			valueOrZero(current.LinkProt),
+			valueOrZero(current.UlDataAggregationProtocol),
+			valueOrZero(current.DlDataAggregationProtocol),
 		))
 	}
 	return fmt.Errorf("negotiating IPA WDA data format: %w", errors.Join(attempts...))
@@ -153,57 +155,61 @@ func (b *Backend) configureIPAWDA(ctx context.Context, endpoint qcom.DataEndpoin
 
 func (b *Backend) readIPAWDADataFormat(
 	ctx context.Context,
-	endpoint qcom.DataEndpoint,
+	endpoint wds.DataEpIDType,
 	useEndpoint bool,
-) (qcom.WDADataFormat, bool, error) {
+) (*wda.GetDataFormatResponse, bool, error) {
 	if useEndpoint {
-		format, err := b.client.WDADataFormatForEndpoint(ctx, &endpoint)
+		format, err := qcom.Call(ctx, b.client, &wda.GetDataFormatRequest{
+			EpID: &wda.DataEpIDType{EpType: endpoint.EpType, IfaceID: endpoint.IfaceID},
+		})
 		return format, true, err
 	}
-	format, err := b.client.WDADataFormat(ctx)
+	format, err := qcom.Call(ctx, b.client, &wda.GetDataFormatRequest{})
 	if !errors.Is(err, qcom.QMIErrorMissingArgument) {
 		return format, false, err
 	}
-	format, err = b.client.WDADataFormatForEndpoint(ctx, &endpoint)
+	format, err = qcom.Call(ctx, b.client, &wda.GetDataFormatRequest{
+		EpID: &wda.DataEpIDType{EpType: endpoint.EpType, IfaceID: endpoint.IfaceID},
+	})
 	return format, true, err
 }
 
 func ipaWDADataFormatConfig(
-	endpoint qcom.DataEndpoint,
-	protocol qcom.WDAAggregationProtocol,
+	endpoint wds.DataEpIDType,
+	protocol wda.UlDataAggProtocol,
 	useEndpoint bool,
-) qcom.WDADataFormatConfig {
-	linkLayer := qcom.WDALinkLayerRawIP
+) *wda.SetDataFormatRequest {
+	linkLayer := wda.LinkLayerIPMode
 	uplink := protocol
-	downlink := protocol
+	downlink := wda.DlDataAggProtocol(protocol)
 	maxDatagrams := ipaDownlinkMaxDatagrams
 	maxSize := ipaDownlinkMaxSize
-	config := qcom.WDADataFormatConfig{
-		LinkLayerProtocol:    &linkLayer,
-		UplinkAggregation:    &uplink,
-		DownlinkAggregation:  &downlink,
-		DownlinkMaxDatagrams: &maxDatagrams,
-		DownlinkMaxSize:      &maxSize,
+	config := &wda.SetDataFormatRequest{
+		LinkProt:                      &linkLayer,
+		UlDataAggregationProtocol:     &uplink,
+		DlDataAggregationProtocol:     &downlink,
+		DlDataAggregationMaxDatagrams: &maxDatagrams,
+		DlDataAggregationMaxSize:      &maxSize,
 	}
 	if useEndpoint {
-		config.Endpoint = &endpoint
+		config.EpID = &wda.DataEpIDType{EpType: endpoint.EpType, IfaceID: endpoint.IfaceID}
 	}
 	return config
 }
 
-func ipaWDAFormatMatches(format qcom.WDADataFormat, protocol qcom.WDAAggregationProtocol) bool {
-	return format.LinkLayerProtocolKnown && format.LinkLayerProtocol == qcom.WDALinkLayerRawIP &&
-		format.UplinkAggregationKnown && format.UplinkAggregation == protocol &&
-		format.DownlinkAggregationKnown && format.DownlinkAggregation == protocol
+func ipaWDAFormatMatches(format *wda.GetDataFormatResponse, protocol wda.UlDataAggProtocol) bool {
+	return format.LinkProt != nil && *format.LinkProt == wda.LinkLayerIPMode &&
+		format.UlDataAggregationProtocol != nil && *format.UlDataAggregationProtocol == protocol &&
+		format.DlDataAggregationProtocol != nil && *format.DlDataAggregationProtocol == wda.DlDataAggProtocol(protocol)
 }
 
-func ipaAggregationName(protocol qcom.WDAAggregationProtocol) string {
+func ipaAggregationName(protocol wda.UlDataAggProtocol) string {
 	switch protocol {
-	case qcom.WDAAggregationQMAPv5:
+	case wda.UlDataAggQmapV5Enabled:
 		return "QMAPv5"
-	case qcom.WDAAggregationQMAPv4:
+	case wda.UlDataAggQmapV4Enabled:
 		return "QMAPv4"
-	case qcom.WDAAggregationQMAP:
+	case wda.UlDataAggQmapEnabled:
 		return "QMAP"
 	default:
 		return fmt.Sprintf("aggregation %d", protocol)

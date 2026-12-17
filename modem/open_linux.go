@@ -13,6 +13,7 @@ import (
 	modemmbim "github.com/damonto/wwan-go/modem/mbim"
 	modemqmi "github.com/damonto/wwan-go/modem/qmi"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/dms"
 	qmiproto "github.com/damonto/wwan-go/qcom/qmi"
 )
 
@@ -121,7 +122,7 @@ func openQMI(ctx context.Context, device string, access Access) (backend, Access
 		_ = transport.Close() // Cleanup cannot change the client-construction error.
 		return nil, selected, err
 	}
-	if _, err := client.DeviceCapabilities(ctx); err != nil {
+	if _, err := qcom.Call(ctx, client, &dms.GetDeviceCapRequest{}); err != nil {
 		_ = client.Close() // Cleanup cannot change the capability-probe error.
 		return nil, selected, err
 	}

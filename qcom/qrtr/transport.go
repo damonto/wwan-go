@@ -11,8 +11,15 @@ import (
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
-	"github.com/damonto/wwan-go/qcom/internal/transport"
+	"github.com/damonto/wwan-go/qcom/idl/ctl"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
+	"github.com/damonto/wwan-go/qcom/transport"
 )
+
+// ErrServiceRemoved terminates outstanding work when a QRTR service goes
+// away. The next operation on a dialing transport discovers a fresh endpoint.
+// Existing subscriptions and stateful sessions must be re-established.
+var ErrServiceRemoved = errors.New("QRTR service removed")
 
 var errTransportClosed = errors.New("QRTR transport is closed")
 
@@ -82,7 +89,7 @@ type Transport struct {
 // primarily useful for tests and custom connection ownership. Open should be
 // used when the client needs more than one QMI service.
 func New(conn packetConn) *Transport {
-	return newTransport(conn, qcom.ServiceUIM)
+	return newTransport(conn, uim.Service)
 }
 
 func newTransport(conn packetConn, service qcom.ServiceType) *Transport {
@@ -106,6 +113,12 @@ func (t *Transport) ClientID(ctx context.Context, service qcom.ServiceType) (uin
 		return 0, err
 	}
 	return 0, nil
+}
+
+// BindService pins related requests and indications to one QRTR socket.
+// A removed socket stays closed even if a later call rediscovers the service.
+func (t *Transport) BindService(ctx context.Context, service qcom.ServiceType) (qcom.ServiceEndpoint, error) {
+	return t.endpoint(ctx, service)
 }
 
 func (t *Transport) Close() error {
@@ -148,7 +161,7 @@ func (t *Transport) Indications(
 }
 
 func (t *Transport) endpoint(ctx context.Context, service qcom.ServiceType) (*serviceTransport, error) {
-	if service == qcom.ServiceControl {
+	if service == ctl.Service {
 		return nil, errors.New("QRTR does not expose the QMI control service")
 	}
 	if err := ctx.Err(); err != nil {
@@ -161,7 +174,16 @@ func (t *Transport) endpoint(ctx context.Context, service qcom.ServiceType) (*se
 		return nil, errTransportClosed
 	}
 	if endpoint := t.services[service]; endpoint != nil {
-		return endpoint, nil
+		endpoint.mu.Lock()
+		removed := errors.Is(endpoint.readErr, ErrServiceRemoved)
+		endpoint.mu.Unlock()
+		if !removed || t.dialer == nil {
+			return endpoint, nil
+		}
+		delete(t.services, service)
+		if err := endpoint.Close(); err != nil {
+			return nil, fmt.Errorf("closing removed QRTR service %#x: %w", service, err)
+		}
 	}
 	if t.dialer == nil {
 		return nil, fmt.Errorf("QRTR transport is not configured to open service 0x%X", service)
@@ -187,18 +209,22 @@ type serviceTransport struct {
 	subs      map[uint64]*subscription
 	nextSub   uint64
 	readErr   error
+	done      chan struct{}
 	closed    bool
 }
 
 func newServiceTransport(conn packetConn, service qcom.ServiceType) *serviceTransport {
 	return &serviceTransport{
 		conn:      conn,
+		done:      make(chan struct{}),
 		service:   service,
 		writeGate: transport.NewWriteGate(),
 		pending:   make(map[messageKey]chan responseResult),
 		subs:      make(map[uint64]*subscription),
 	}
 }
+
+func (t *serviceTransport) Done() <-chan struct{} { return t.done }
 
 func (t *serviceTransport) Close() error {
 	err := t.conn.Close()
@@ -236,6 +262,13 @@ func (t *serviceTransport) Do(ctx context.Context, req qcom.Request) (qcom.Respo
 	if err := t.writeGate.Acquire(waitCtx); err != nil {
 		t.removePending(key)
 		return qcom.Response{}, err
+	}
+	// The endpoint may have disappeared while this writer was queued.
+	select {
+	case outcome := <-result:
+		t.writeGate.Release()
+		return outcome.resp, outcome.err
+	default:
 	}
 	deadline, hasDeadline := waitCtx.Deadline()
 	if hasDeadline {
@@ -453,6 +486,7 @@ func (t *serviceTransport) fail(err error) {
 	}
 	t.closed = true
 	t.readErr = err
+	close(t.done)
 	pending := t.pending
 	t.pending = make(map[messageKey]chan responseResult)
 	subs := t.subs

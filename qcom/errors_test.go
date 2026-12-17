@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"testing"
 
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
 
@@ -56,7 +57,15 @@ func TestQMIErrorTextCoversDeclaredErrors(t *testing.T) {
 		mapped[match[1]] = true
 	}
 
-	for _, match := range constRe.FindAllStringSubmatch(string(data), -1) {
+	constants, err := os.ReadFile("constants_gen.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := constRe.FindAllStringSubmatch(string(constants), -1)
+	if len(declared) != len(mapped) {
+		t.Fatalf("%d declared errors, %d descriptions", len(declared), len(mapped))
+	}
+	for _, match := range declared {
 		if !mapped[match[1]] {
 			t.Fatalf("%s is declared but not mapped to text", match[1])
 		}
@@ -115,11 +124,11 @@ func TestResultError(t *testing.T) {
 func TestWDSStartNetworkErrorIncludesCallEndReason(t *testing.T) {
 	err := &WDSStartNetworkError{
 		Err:              QMIErrorCallFailed,
-		CallEndReason:    WDSCallEndReasonGenericUnspecified,
+		CallEndReason:    wds.CerUnspecified,
 		HasCallEndReason: true,
 		VerboseCallEndReason: WDSVerboseCallEndReason{
-			Type:   WDSVerboseCallEndReasonTypeInternal,
-			Reason: WDSVerboseCallEndReasonInternalInterfaceInUseConfigMatch,
+			Type:   wds.VcerTypeInternal,
+			Reason: wds.VcerInternalIfaceInUseCfgMatch,
 		},
 		HasVerboseCallEndReason: true,
 	}
@@ -144,33 +153,33 @@ func TestWDSStartNetworkErrorIPFamilyRestriction(t *testing.T) {
 	}{
 		{
 			name:   "3GPP IPv4 only",
-			reason: WDSVerboseCallEndReason{Type: WDSVerboseCallEndReasonType3GPP, Reason: WDSVerboseCallEndReason3GPPIPv4OnlyAllowed},
+			reason: WDSVerboseCallEndReason{Type: wds.VcerType3GPPSpecDefined, Reason: wds.Vcer3GPPIPV4OnlyAllowed},
 			has:    true,
 			target: ErrWDSIPv4Only,
 			want:   true,
 		},
 		{
 			name:   "3GPP IPv6 only",
-			reason: WDSVerboseCallEndReason{Type: WDSVerboseCallEndReasonType3GPP, Reason: WDSVerboseCallEndReason3GPPIPv6OnlyAllowed},
+			reason: WDSVerboseCallEndReason{Type: wds.VcerType3GPPSpecDefined, Reason: wds.Vcer3GPPIPV6OnlyAllowed},
 			has:    true,
 			target: ErrWDSIPv6Only,
 			want:   true,
 		},
 		{
 			name:   "different target",
-			reason: WDSVerboseCallEndReason{Type: WDSVerboseCallEndReasonType3GPP, Reason: WDSVerboseCallEndReason3GPPIPv4OnlyAllowed},
+			reason: WDSVerboseCallEndReason{Type: wds.VcerType3GPPSpecDefined, Reason: wds.Vcer3GPPIPV4OnlyAllowed},
 			has:    true,
 			target: ErrWDSIPv6Only,
 		},
 		{
 			name:   "same value in internal namespace",
-			reason: WDSVerboseCallEndReason{Type: WDSVerboseCallEndReasonTypeInternal, Reason: WDSVerboseCallEndReason3GPPIPv4OnlyAllowed},
+			reason: WDSVerboseCallEndReason{Type: wds.VcerTypeInternal, Reason: wds.Vcer3GPPIPV4OnlyAllowed},
 			has:    true,
 			target: ErrWDSIPv4Only,
 		},
 		{
 			name:   "missing verbose reason",
-			reason: WDSVerboseCallEndReason{Type: WDSVerboseCallEndReasonType3GPP, Reason: WDSVerboseCallEndReason3GPPIPv4OnlyAllowed},
+			reason: WDSVerboseCallEndReason{Type: wds.VcerType3GPPSpecDefined, Reason: wds.Vcer3GPPIPV4OnlyAllowed},
 			target: ErrWDSIPv4Only,
 		},
 	}
@@ -200,20 +209,20 @@ func TestWDSVerboseCallEndReasonString(t *testing.T) {
 	}{
 		{
 			name:   "3GPP IPv4 only",
-			reason: WDSVerboseCallEndReason{Type: WDSVerboseCallEndReasonType3GPP, Reason: WDSVerboseCallEndReason3GPPIPv4OnlyAllowed},
+			reason: WDSVerboseCallEndReason{Type: wds.VcerType3GPPSpecDefined, Reason: wds.Vcer3GPPIPV4OnlyAllowed},
 			want:   "pdn-type-ipv4-only-allowed",
 		},
 		{
 			name: "internal namespace",
 			reason: WDSVerboseCallEndReason{
-				Type:   WDSVerboseCallEndReasonTypeInternal,
-				Reason: WDSVerboseCallEndReasonInternalInterfaceInUseConfigMatch,
+				Type:   wds.VcerTypeInternal,
+				Reason: wds.VcerInternalIfaceInUseCfgMatch,
 			},
 			want: "interface-in-use-config-match",
 		},
 		{
 			name:   "unknown",
-			reason: WDSVerboseCallEndReason{Type: WDSVerboseCallEndReasonTypePPP, Reason: 50},
+			reason: WDSVerboseCallEndReason{Type: wds.VcerTypePpp, Reason: 50},
 			want:   "reason-50",
 		},
 	}
@@ -221,28 +230,6 @@ func TestWDSVerboseCallEndReasonString(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := tt.reason.String(); got != tt.want {
-				t.Fatalf("String() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestWDSIPPreferenceString(t *testing.T) {
-	tests := []struct {
-		name       string
-		preference WDSIPPreference
-		want       string
-	}{
-		{name: "default", preference: WDSIPPreferenceDefault, want: "default"},
-		{name: "IPv4", preference: WDSIPPreferenceIPv4, want: "ipv4"},
-		{name: "IPv6", preference: WDSIPPreferenceIPv6, want: "ipv6"},
-		{name: "unspecified", preference: WDSIPPreferenceUnspecified, want: "unspecified"},
-		{name: "unknown", preference: WDSIPPreference(9), want: "preference-9"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.preference.String(); got != tt.want {
 				t.Fatalf("String() = %q, want %q", got, tt.want)
 			}
 		})

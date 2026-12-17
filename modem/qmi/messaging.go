@@ -8,6 +8,7 @@ import (
 	"github.com/damonto/wwan-go/modem/contract"
 	"github.com/damonto/wwan-go/modem/sms"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/wms"
 )
 
 const deviceStorageBit = uint32(1 << 31)
@@ -22,33 +23,35 @@ func (*Backend) MessageStorages(context.Context) (MessageStorageInfo, error) {
 // ListMessages returns decodable messages and a MessageListError if any stored
 // PDUs are malformed. Transport errors abort the operation.
 func (b *Backend) ListMessages(ctx context.Context) ([]Message, error) {
-	mode := qcom.WMSMessageModeGW
+	mode := wms.MessageModeGW
 	var parts []sms.Part
 	var decodeErrors []*MessageDecodeError
-	for _, storage := range []qcom.WMSStorage{qcom.WMSStorageUIM, qcom.WMSStorageNV} {
-		listed, err := b.client.WMSListMessages(ctx, qcom.WMSListRequest{Storage: storage, MessageMode: &mode})
+	for _, storage := range []wms.StorageType{wms.StorageTypeUIM, wms.StorageTypeNv} {
+		listed, err := qcom.Call(ctx, b.client, &wms.ListMessagesRequest{StorageType: storage, MessageMode: &mode})
 		if err != nil {
 			return nil, err
 		}
-		for _, entry := range listed {
-			raw, err := b.client.WMSReadRaw(ctx, qcom.WMSReadRequest{Reference: entry.Reference, MessageMode: &mode})
+		for _, entry := range listed.MessageTuple {
+			reference := wms.MessageMemoryStorageIdentificationType{StorageType: storage, StorageIndex: entry.MessageIndex}
+			read, err := qcom.Call(ctx, b.client, &wms.RawReadRequest{MessageMemoryStorageIdentification: reference, MessageMode: &mode})
 			if err != nil {
-				return nil, fmt.Errorf("reading message %d: %w", entry.Reference.Index, err)
+				return nil, fmt.Errorf("reading message %d: %w", reference.StorageIndex, err)
 			}
-			if raw.Format != qcom.WMSMessageFormatGWPointToPoint {
+			raw := read.RawMessageData
+			if raw.Format != wms.MessageFormatGWPp {
 				continue
 			}
 			var part sms.Part
 			if err := part.UnmarshalBinary(raw.Data); err != nil {
 				decodeErrors = append(decodeErrors, &MessageDecodeError{
-					Ref: storedMessageRef(entry.Reference), PDU: slices.Clone(raw.Data), Err: err,
+					Ref: storedMessageRef(reference), PDU: slices.Clone(raw.Data), Err: err,
 				})
 				continue
 			}
-			part.Message.ID = messageID(entry.Reference)
-			part.Message.Storage = messageStorage(entry.Reference.Storage)
-			part.Message.Refs = []MessageRef{storedMessageRef(entry.Reference)}
-			part.Message.State = messageState(entry.Tag)
+			part.Message.ID = messageID(reference)
+			part.Message.Storage = messageStorage(reference.StorageType)
+			part.Message.Refs = []MessageRef{storedMessageRef(reference)}
+			part.Message.State = messageState(entry.TagType)
 			parts = append(parts, part)
 		}
 	}
@@ -71,13 +74,14 @@ func (b *Backend) ReadMessage(ctx context.Context, id uint32) (Message, error) {
 	return b.readStoredMessage(ctx, messageReference(id))
 }
 
-func (b *Backend) readStoredMessage(ctx context.Context, reference qcom.WMSMessageReference) (Message, error) {
-	mode := qcom.WMSMessageModeGW
-	raw, err := b.client.WMSReadRaw(ctx, qcom.WMSReadRequest{Reference: reference, MessageMode: &mode})
+func (b *Backend) readStoredMessage(ctx context.Context, reference wms.MessageMemoryStorageIdentificationType) (Message, error) {
+	mode := wms.MessageModeGW
+	read, err := qcom.Call(ctx, b.client, &wms.RawReadRequest{MessageMemoryStorageIdentification: reference, MessageMode: &mode})
 	if err != nil {
-		return Message{}, fmt.Errorf("reading message %d: %w", reference.Index, err)
+		return Message{}, fmt.Errorf("reading message %d: %w", reference.StorageIndex, err)
 	}
-	if raw.Format != qcom.WMSMessageFormatGWPointToPoint {
+	raw := read.RawMessageData
+	if raw.Format != wms.MessageFormatGWPp {
 		return Message{}, ErrNotSupported
 	}
 	var part sms.Part
@@ -87,9 +91,9 @@ func (b *Backend) readStoredMessage(ctx context.Context, reference qcom.WMSMessa
 		}
 	}
 	part.Message.ID = messageID(reference)
-	part.Message.Storage = messageStorage(reference.Storage)
+	part.Message.Storage = messageStorage(reference.StorageType)
 	part.Message.Refs = []MessageRef{storedMessageRef(reference)}
-	part.Message.State = messageState(raw.Tag)
+	part.Message.State = messageState(raw.TagType)
 	return sms.CloneMessage(part.Message), nil
 }
 
@@ -100,7 +104,9 @@ func (b *Backend) SendMessage(ctx context.Context, cfg MessageConfig) (SendResul
 	}
 	result := SendResult{References: make([]uint32, 0, len(pdus)), Messages: make([]Message, 0, len(pdus))}
 	for _, pdu := range pdus {
-		sent, err := b.client.WMSSendRaw(ctx, qcom.WMSMessageFormatGWPointToPoint, pdu, qcom.WMSSendOptions{})
+		sent, err := qcom.Call(ctx, b.client, &wms.RawSendRequest{
+			RawMessageData: wms.SendRawMessageDataType{Format: wms.MessageFormatGWPp, RawMessage: pdu},
+		})
 		if err != nil {
 			return SendResult{}, fmt.Errorf("sending message part %d: %w", len(result.References)+1, err)
 		}
@@ -122,23 +128,31 @@ func (b *Backend) StoreMessage(ctx context.Context, cfg MessageConfig) ([]Messag
 	if err != nil {
 		return nil, err
 	}
-	tag := qcom.WMSTagMONotSent
+	tag := wms.TagTypeMoNotSent
 	storage, err := wmsStorage(cfg.Storage)
 	if err != nil {
 		return nil, err
 	}
 	result := make([]Message, 0, len(pdus))
 	for _, pdu := range pdus {
-		reference, err := b.client.WMSWriteRaw(ctx, qcom.WMSWriteRequest{Storage: storage, Format: qcom.WMSMessageFormatGWPointToPoint, Data: pdu, Tag: &tag})
+		written, err := qcom.Call(ctx, b.client, &wms.RawWriteRequest{
+			RawMessageWriteData: wms.RawMessageWriteDataType{
+				StorageType: storage,
+				Format:      wms.MessageFormatGWPp,
+				RawMessage:  pdu,
+			},
+			TagType: &tag,
+		})
 		if err != nil {
 			return nil, fmt.Errorf("storing message part %d: %w", len(result)+1, err)
 		}
+		reference := wms.MessageMemoryStorageIdentificationType{StorageType: storage, StorageIndex: written.StorageIndex}
 		var part sms.Part
 		if err := part.UnmarshalBinary(pdu); err != nil {
 			return nil, fmt.Errorf("decoding stored message part %d: %w", len(result)+1, err)
 		}
 		part.Message.ID = messageID(reference)
-		part.Message.Storage = messageStorage(reference.Storage)
+		part.Message.Storage = messageStorage(reference.StorageType)
 		part.Message.Refs = []MessageRef{storedMessageRef(reference)}
 		part.Message.State = MessageStateStoredUnsent
 		result = append(result, sms.CloneMessage(part.Message))
@@ -158,16 +172,22 @@ func (b *Backend) DeleteStoredMessage(ctx context.Context, ref MessageRef) error
 	return b.deleteStoredMessage(ctx, reference)
 }
 
-func (b *Backend) deleteStoredMessage(ctx context.Context, reference qcom.WMSMessageReference) error {
-	mode := qcom.WMSMessageModeGW
-	if err := b.client.WMSDelete(ctx, qcom.WMSDeleteRequest{Storage: reference.Storage, Index: &reference.Index, MessageMode: &mode}); err != nil {
-		return fmt.Errorf("deleting message %d: %w", reference.Index, err)
+func (b *Backend) deleteStoredMessage(ctx context.Context, reference wms.MessageMemoryStorageIdentificationType) error {
+	mode := wms.MessageModeGW
+	if _, err := qcom.Call(ctx, b.client, &wms.DeleteRequest{
+		StorageType: reference.StorageType,
+		Index:       &reference.StorageIndex,
+		MessageMode: &mode,
+	}); err != nil {
+		return fmt.Errorf("deleting message %d: %w", reference.StorageIndex, err)
 	}
 	return nil
 }
 
 func (b *Backend) SendPDU(ctx context.Context, pdu []byte) (uint32, error) {
-	result, err := b.client.WMSSendRaw(ctx, qcom.WMSMessageFormatGWPointToPoint, pdu, qcom.WMSSendOptions{})
+	result, err := qcom.Call(ctx, b.client, &wms.RawSendRequest{
+		RawMessageData: wms.SendRawMessageDataType{Format: wms.MessageFormatGWPp, RawMessage: pdu},
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -190,13 +210,21 @@ func (b *Backend) WatchMessages(ctx context.Context) (<-chan Result[Message], er
 				contract.SendStreamResult(ctx, out, Result[Message]{Err: raw.ReadError})
 				return
 			}
-			if raw.Format != qcom.WMSMessageFormatGWPointToPoint {
+			if raw.Format != wms.MessageFormatGWPp {
 				continue
 			}
-			needsACK := raw.ACKIndicatorKnown && raw.ACKIndicator == qcom.WMSACKRequired
-			ack := qcom.WMSACKRequest{TransactionID: raw.TransactionID, Protocol: qcom.WMSMessageProtocolWCDMA}
+			needsACK := raw.ACKIndicatorKnown && raw.ACKIndicator == wms.ACKIndicatorSendACK
+			ack := wms.SendACKRequest{
+				ACKInformation: wms.ACKInformationType{
+					TransactionID:   raw.TransactionID,
+					MessageProtocol: wms.MessageProtocolWCDMA,
+				},
+			}
 			if raw.SMSOnIMSKnown {
-				ack.SMSOnIMS = &raw.SMSOnIMS
+				ack.SMSOnIMS = new(uint8(0))
+				if raw.SMSOnIMS {
+					*ack.SMSOnIMS = 1
+				}
 			}
 			pdu := raw.Data
 			if !raw.Stored {
@@ -221,12 +249,12 @@ func (b *Backend) WatchMessages(ctx context.Context) (<-chan Result[Message], er
 			}
 			if raw.Stored {
 				part.Message.ID = messageID(raw.Reference)
-				part.Message.Storage = messageStorage(raw.Reference.Storage)
+				part.Message.Storage = messageStorage(raw.Reference.StorageType)
 				part.Message.Refs = []MessageRef{storedMessageRef(raw.Reference)}
 			}
 			part.Message.State = messageState(raw.Tag)
 			if needsACK {
-				ack.Success = true
+				ack.ACKInformation.Success = 1
 				if err := b.client.WMSAcknowledge(ctx, ack); err != nil {
 					contract.SendStreamResult(ctx, out, Result[Message]{Err: err})
 					return
@@ -241,59 +269,59 @@ func (b *Backend) WatchMessages(ctx context.Context) (<-chan Result[Message], er
 	return out, nil
 }
 
-func storedMessageRef(reference qcom.WMSMessageReference) MessageRef {
-	return MessageRef{Storage: messageStorage(reference.Storage), ID: reference.Index}
+func storedMessageRef(reference wms.MessageMemoryStorageIdentificationType) MessageRef {
+	return MessageRef{Storage: messageStorage(reference.StorageType), ID: reference.StorageIndex}
 }
 
-func storedReference(ref MessageRef) (qcom.WMSMessageReference, error) {
+func storedReference(ref MessageRef) (wms.MessageMemoryStorageIdentificationType, error) {
 	storage, err := wmsStorage(ref.Storage)
 	if err != nil {
-		return qcom.WMSMessageReference{}, err
+		return wms.MessageMemoryStorageIdentificationType{}, err
 	}
-	return qcom.WMSMessageReference{Storage: storage, Index: ref.ID}, nil
+	return wms.MessageMemoryStorageIdentificationType{StorageType: storage, StorageIndex: ref.ID}, nil
 }
 
-func wmsStorage(storage MessageStorage) (qcom.WMSStorage, error) {
+func wmsStorage(storage MessageStorage) (wms.StorageType, error) {
 	switch storage {
 	case MessageStorageUnknown, MessageStorageDevice:
-		return qcom.WMSStorageNV, nil
+		return wms.StorageTypeNv, nil
 	case MessageStorageSIM:
-		return qcom.WMSStorageUIM, nil
+		return wms.StorageTypeUIM, nil
 	default:
 		return 0, fmt.Errorf("using message storage: storage %d is invalid", storage)
 	}
 }
 
-func messageID(reference qcom.WMSMessageReference) uint32 {
-	if reference.Storage == qcom.WMSStorageNV {
-		return reference.Index | deviceStorageBit
+func messageID(reference wms.MessageMemoryStorageIdentificationType) uint32 {
+	if reference.StorageType == wms.StorageTypeNv {
+		return reference.StorageIndex | deviceStorageBit
 	}
-	return reference.Index
+	return reference.StorageIndex
 }
 
-func messageReference(id uint32) qcom.WMSMessageReference {
+func messageReference(id uint32) wms.MessageMemoryStorageIdentificationType {
 	if id&deviceStorageBit != 0 {
-		return qcom.WMSMessageReference{Storage: qcom.WMSStorageNV, Index: id &^ deviceStorageBit}
+		return wms.MessageMemoryStorageIdentificationType{StorageType: wms.StorageTypeNv, StorageIndex: id &^ deviceStorageBit}
 	}
-	return qcom.WMSMessageReference{Storage: qcom.WMSStorageUIM, Index: id}
+	return wms.MessageMemoryStorageIdentificationType{StorageType: wms.StorageTypeUIM, StorageIndex: id}
 }
 
-func messageStorage(storage qcom.WMSStorage) MessageStorage {
-	if storage == qcom.WMSStorageUIM {
+func messageStorage(storage wms.StorageType) MessageStorage {
+	if storage == wms.StorageTypeUIM {
 		return MessageStorageSIM
 	}
 	return MessageStorageDevice
 }
 
-func messageState(tag qcom.WMSTag) MessageState {
+func messageState(tag wms.MessageTagTypeEnum) MessageState {
 	switch tag {
-	case qcom.WMSTagMTRead:
+	case wms.TagTypeMtRead:
 		return MessageStateReceivedRead
-	case qcom.WMSTagMTNotRead:
+	case wms.TagTypeMtNotRead:
 		return MessageStateReceivedUnread
-	case qcom.WMSTagMOSent:
+	case wms.TagTypeMoSent:
 		return MessageStateStoredSent
-	case qcom.WMSTagMONotSent:
+	case wms.TagTypeMoNotSent:
 		return MessageStateStoredUnsent
 	default:
 		return MessageStateUnknown

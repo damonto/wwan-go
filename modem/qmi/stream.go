@@ -7,16 +7,18 @@ import (
 	"github.com/damonto/wwan-go/modem/contract"
 	"github.com/damonto/wwan-go/modem/internal/watch"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/dms"
+	"github.com/damonto/wwan-go/qcom/idl/nas"
 )
 
 const defaultSIMEnrichmentDelay = 2 * time.Second
 
 type statusIndications struct {
-	power   <-chan qcom.DMSEvent
+	power   <-chan dms.EventReportIndication
 	card    <-chan qcom.CardStatus
-	network <-chan qcom.NASServingSystem
-	system  <-chan qcom.NASSysInfo
-	signal  <-chan qcom.NASSignalInfo
+	network <-chan nas.ServingSystemIndication
+	system  <-chan nas.SysInfoIndication
+	signal  <-chan nas.SigInfoIndication
 }
 
 func (i statusIndications) empty() bool {
@@ -82,7 +84,7 @@ func (b *Backend) WatchStatus(ctx context.Context) (<-chan Result[Status], error
 				}
 				state, ok := powerStateFromEvent(event)
 				if !ok {
-					if !event.WirelessDisabledKnown && !event.OperatingModeKnown {
+					if event.WirelessDisableState == nil && event.OperatingMode == nil {
 						continue
 					}
 					var readErr error
@@ -305,13 +307,13 @@ func resetTimer(timer *time.Timer, delay time.Duration) (*time.Timer, <-chan tim
 }
 
 func (b *Backend) WatchNetwork(ctx context.Context) (<-chan Result[NetworkStatus], error) {
-	return watch.Snapshots(ctx, b.client.NASWatchServingSystem, b.NetworkStatus, func(serving qcom.NASServingSystem) Result[NetworkStatus] {
+	return watch.Snapshots(ctx, b.client.NASWatchServingSystem, b.NetworkStatus, func(serving nas.ServingSystemIndication) Result[NetworkStatus] {
 		return Result[NetworkStatus]{Value: networkStatusFromServing(serving)}
 	}), nil
 }
 
 func (b *Backend) WatchSignal(ctx context.Context) (<-chan Result[Signal], error) {
-	return watch.Snapshots(ctx, b.client.NASWatchSignalInfo, b.Signal, func(info qcom.NASSignalInfo) Result[Signal] {
+	return watch.Snapshots(ctx, b.client.NASWatchSignalInfo, b.Signal, func(info nas.SigInfoIndication) Result[Signal] {
 		return Result[Signal]{Value: signalFromInfo(info)}
 	}), nil
 }
@@ -324,15 +326,15 @@ func applyNetworkStatus(status *Status, network NetworkStatus) {
 	status.OperatorName = network.OperatorName
 }
 
-func powerStateFromEvent(event qcom.DMSEvent) (PowerState, bool) {
-	if event.WirelessDisabledKnown && event.WirelessDisabled {
-		if !event.OperatingModeKnown {
+func powerStateFromEvent(event dms.EventReportIndication) (PowerState, bool) {
+	if valueOrZero(event.WirelessDisableState) != 0 {
+		if event.OperatingMode == nil {
 			return PowerStateLow, true
 		}
-		return effectivePowerState(event.OperatingMode, true), true
+		return effectivePowerState(*event.OperatingMode, true), true
 	}
-	if event.OperatingModeKnown {
-		state := powerState(event.OperatingMode)
+	if event.OperatingMode != nil {
+		state := powerState(*event.OperatingMode)
 		if state == PowerStateUnknown {
 			return PowerStateUnknown, false
 		}

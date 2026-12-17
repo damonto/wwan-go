@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/common"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
 
 func TestPDNConfigUsesDiscoveredDataPort(t *testing.T) {
@@ -45,7 +47,7 @@ func TestPDNConfigUsesDiscoveredDataPort(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg := pdnConfig(ConnectConfig{APN: "internet", ProfileID: 7}, qcom.WDSIPPreferenceIPv4, tt.port, tt.muxID)
+			cfg := pdnConfig(ConnectConfig{APN: "internet", ProfileID: 7}, wds.IPFamilyPrefIPv4, tt.port, tt.muxID)
 			if cfg.LegacyMuxDataPort != tt.wantSIOPort {
 				t.Errorf("LegacyMuxDataPort = %#x, want %#x", cfg.LegacyMuxDataPort, tt.wantSIOPort)
 			}
@@ -54,7 +56,7 @@ func TestPDNConfigUsesDiscoveredDataPort(t *testing.T) {
 			}
 			if cfg.MuxDataPort != nil {
 				endpoint := cfg.MuxDataPort.Endpoint
-				if endpoint == nil || endpoint.Type != qcom.DataEndpointEmbedded || endpoint.InterfaceID != tt.wantInterfaceID {
+				if endpoint == nil || endpoint.EpType != common.DataEpTypeEmbedded || endpoint.IfaceID != tt.wantInterfaceID {
 					t.Errorf("MuxDataPort endpoint = %#v, want embedded interface %d", endpoint, tt.wantInterfaceID)
 				}
 				if cfg.MuxDataPort.MuxID != tt.muxID {
@@ -66,14 +68,14 @@ func TestPDNConfigUsesDiscoveredDataPort(t *testing.T) {
 			}
 			if cfg.LegacyMuxFallback != nil {
 				endpoint := cfg.LegacyMuxFallback.Endpoint
-				if endpoint == nil || endpoint.Type != qcom.DataEndpointBAMDMUX || endpoint.InterfaceID != tt.wantInterfaceID {
+				if endpoint == nil || endpoint.EpType != common.DataEpTypeBamDmux || endpoint.IfaceID != tt.wantInterfaceID {
 					t.Errorf("LegacyMuxFallback endpoint = %#v, want BAM-DMUX interface %d", endpoint, tt.wantInterfaceID)
 				}
 				if cfg.LegacyMuxFallback.MuxID != 0 {
 					t.Errorf("LegacyMuxFallback MuxID = %d, want unbound 0", cfg.LegacyMuxFallback.MuxID)
 				}
 			}
-			if cfg.APN != "internet" || cfg.ProfileIndex != 7 || cfg.IPPreference != qcom.WDSIPPreferenceIPv4 {
+			if cfg.APN != "internet" || cfg.ProfileIndex != 7 || cfg.IPPreference != wds.IPFamilyPrefIPv4 {
 				t.Errorf("PDN config = %#v, want APN/profile/IP preference preserved", cfg)
 			}
 		})
@@ -113,12 +115,12 @@ func TestIPPreferences(t *testing.T) {
 	tests := []struct {
 		name   string
 		family IPFamily
-		want   []qcom.WDSIPPreference
+		want   []wds.IPFamilyPreference
 	}{
-		{name: "default", family: IPFamilyUnknown, want: []qcom.WDSIPPreference{qcom.WDSIPPreferenceDefault}},
-		{name: "IPv4", family: IPFamilyIPv4, want: []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4}},
-		{name: "IPv6", family: IPFamilyIPv6, want: []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv6}},
-		{name: "dual stack", family: IPFamilyIPv4v6, want: []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4, qcom.WDSIPPreferenceIPv6}},
+		{name: "default", family: IPFamilyUnknown, want: []wds.IPFamilyPreference{qcom.WDSIPPreferenceDefault}},
+		{name: "IPv4", family: IPFamilyIPv4, want: []wds.IPFamilyPreference{wds.IPFamilyPrefIPv4}},
+		{name: "IPv6", family: IPFamilyIPv6, want: []wds.IPFamilyPreference{wds.IPFamilyPrefIPv6}},
+		{name: "dual stack", family: IPFamilyIPv4v6, want: []wds.IPFamilyPreference{wds.IPFamilyPrefIPv4, wds.IPFamilyPrefIPv6}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

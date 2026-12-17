@@ -12,6 +12,17 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/damonto/wwan-go/qcom/idl/cat2"
+	"github.com/damonto/wwan-go/qcom/idl/ctl"
+	"github.com/damonto/wwan-go/qcom/idl/dms"
+	"github.com/damonto/wwan-go/qcom/idl/imsdcm"
+	"github.com/damonto/wwan-go/qcom/idl/nas"
+	"github.com/damonto/wwan-go/qcom/idl/ssc"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
+	"github.com/damonto/wwan-go/qcom/idl/wda"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
+	"github.com/damonto/wwan-go/qcom/idl/wire"
+	"github.com/damonto/wwan-go/qcom/idl/wms"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
 
@@ -137,11 +148,11 @@ func (t *lockCheckingTransport) Do(_ context.Context, req Request) (Response, er
 	}
 	t.calls++
 	switch {
-	case req.Service == ServiceControl && req.MessageID == MessageAllocateClientID:
-		return successResponse(req.MessageID, tlv.Bytes(0x01, []byte{byte(ServiceDMS), 5})), nil
-	case req.Service == ServiceDMS && req.MessageID == MessageDMSGetMSISDN:
-		return successResponse(req.MessageID, tlv.Bytes(dmsTLVVoiceNumber, []byte("+8613800138000"))), nil
-	case req.Service == ServiceControl && req.MessageID == MessageReleaseClientID:
+	case req.Service == ctl.Service && req.MessageID == ctl.MessageGetClientID:
+		return successResponse(req.MessageID, tlv.Bytes(0x01, []byte{byte(dms.Service), 5})), nil
+	case req.Service == dms.Service && req.MessageID == dms.MessageGetMsisdn:
+		return successResponse(req.MessageID, tlv.Bytes(0x01, []byte("+8613800138000"))), nil
+	case req.Service == ctl.Service && req.MessageID == ctl.MessageReleaseClientID:
 		return successResponse(req.MessageID), nil
 	default:
 		t.t.Fatalf("unexpected QMI request: %+v", req)
@@ -278,7 +289,7 @@ func (t *allocationCloseTransport) Do(ctx context.Context, req Request) (Respons
 	t.mu.Unlock()
 
 	switch req.MessageID {
-	case MessageAllocateClientID:
+	case ctl.MessageGetClientID:
 		t.startOnce.Do(func() {
 			close(t.requestStarted)
 		})
@@ -288,7 +299,7 @@ func (t *allocationCloseTransport) Do(ctx context.Context, req Request) (Respons
 		case <-ctx.Done():
 			return Response{}, ctx.Err()
 		}
-	case MessageReleaseClientID:
+	case ctl.MessageReleaseClientID:
 		return successResponse(req.MessageID), nil
 	default:
 		return Response{}, errors.New("unexpected QMI request during allocation close test")
@@ -313,7 +324,7 @@ func (t *closeCancelTransport) Do(ctx context.Context, req Request) (Response, e
 	t.requests = append(t.requests, req)
 	t.mu.Unlock()
 
-	if req.MessageID == MessageReleaseClientID {
+	if req.MessageID == ctl.MessageReleaseClientID {
 		return successResponse(req.MessageID), nil
 	}
 	if req.MessageID != t.blockedMessage {
@@ -387,7 +398,7 @@ func TestNewClientDoesNotAllocateServiceClients(t *testing.T) {
 		{
 			name: "service-bound transport",
 			newTransport: func(t *testing.T) (Transport, func() int) {
-				transport := &serviceBoundFakeTransport{fakeTransport: fakeTransport{t: t}, service: ServiceUIM}
+				transport := &serviceBoundFakeTransport{fakeTransport: fakeTransport{t: t}, service: uim.Service}
 				return transport, transport.callCount
 			},
 		},
@@ -421,9 +432,9 @@ func TestNewClientAcceptsServiceBoundTransport(t *testing.T) {
 		name    string
 		service ServiceType
 	}{
-		{name: "UIM", service: ServiceUIM},
-		{name: "DMS", service: ServiceDMS},
-		{name: "WDA", service: ServiceWDA},
+		{name: "UIM", service: uim.Service},
+		{name: "DMS", service: dms.Service},
+		{name: "WDA", service: wda.Service},
 	}
 
 	for _, tt := range tests {
@@ -449,8 +460,8 @@ func TestClientRejectsUIMRequestOnOtherBoundService(t *testing.T) {
 		name    string
 		service ServiceType
 	}{
-		{name: "DMS", service: ServiceDMS},
-		{name: "WDA", service: ServiceWDA},
+		{name: "DMS", service: dms.Service},
+		{name: "WDA", service: wda.Service},
 	}
 
 	for _, tt := range tests {
@@ -461,7 +472,7 @@ func TestClientRejectsUIMRequestOnOtherBoundService(t *testing.T) {
 				t.Fatalf("NewClient() error = %v", err)
 			}
 
-			_, err = client.request(context.Background(), MessageGetATR, nil)
+			_, err = CallOnce(t.Context(), client, &uim.GetATRRequest{Slot: 1})
 			if err == nil || !strings.Contains(err.Error(), "bound to service") {
 				t.Fatalf("request() error = %v, want bound-service mismatch", err)
 			}
@@ -482,28 +493,28 @@ func TestClientLazilyAllocatesUIMClient(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &fakeTransport{t: t, calls: []transportCall{
-				{resp: allocatedClientResponse(ServiceUIM, 5)},
+				{resp: allocatedClientResponse(uim.Service, 5)},
 				{
 					check: func(req Request) {
-						if req.Service != ServiceUIM || req.ClientID != 5 {
+						if req.Service != uim.Service || req.ClientID != 5 {
 							t.Fatalf("first UIM request = service 0x%02X client %d", req.Service, req.ClientID)
 						}
 					},
-					resp: successResponse(MessageGetATR),
+					resp: successResponse(uim.MessageGetATR),
 				},
 				{
 					check: func(req Request) {
-						if req.Service != ServiceUIM || req.ClientID != 5 {
+						if req.Service != uim.Service || req.ClientID != 5 {
 							t.Fatalf("second UIM request = service 0x%02X client %d", req.Service, req.ClientID)
 						}
 					},
-					resp: successResponse(MessageGetATR),
+					resp: successResponse(uim.MessageGetATR),
 				},
 				{
 					check: func(req Request) {
-						assertTLV(t, req.TLVs, 0x01, []byte{byte(ServiceUIM), 5})
+						assertTLV(t, req.TLVs, 0x01, []byte{byte(uim.Service), 5})
 					},
-					resp: successResponse(MessageReleaseClientID),
+					resp: successResponse(ctl.MessageReleaseClientID),
 				},
 			}}
 			client, err := NewClient(transport)
@@ -512,7 +523,7 @@ func TestClientLazilyAllocatesUIMClient(t *testing.T) {
 			}
 
 			for range 2 {
-				if _, err := client.request(context.Background(), MessageGetATR, nil); err != nil {
+				if _, err := CallOnce(t.Context(), client, &uim.GetATRRequest{Slot: 1}); err != nil {
 					t.Fatalf("request() error = %v", err)
 				}
 			}
@@ -539,7 +550,7 @@ func TestWithServiceClientSerializesEverySend(t *testing.T) {
 			reader := &Client{transport: transport, slot: 1}
 			transport.reader = reader
 
-			if _, err := reader.MSISDN(context.Background()); err != nil {
+			if _, err := Call(context.Background(), reader, &dms.GetMsisdnRequest{}); err != nil {
 				t.Fatalf("MSISDN() error = %v", err)
 			}
 			if err := reader.Close(); err != nil {
@@ -567,7 +578,7 @@ func TestRequestContextStopsWaitingForClientLock(t *testing.T) {
 		{
 			name: "service request",
 			call: func(ctx context.Context, client *Client) error {
-				_, err := client.MSISDN(ctx)
+				_, err := Call(ctx, client, &dms.GetMsisdnRequest{})
 				return err
 			},
 		},
@@ -589,7 +600,7 @@ func TestRequestContextStopsWaitingForClientLock(t *testing.T) {
 			client := &Client{
 				transport: transport,
 				slot:      1,
-				clientIDs: map[ServiceType]uint8{ServiceUIM: 7, ServiceDMS: 8},
+				clientIDs: map[ServiceType]uint8{uim.Service: 7, dms.Service: 8},
 			}
 			firstDone := make(chan error, 1)
 			go func() {
@@ -632,20 +643,20 @@ func TestClientReusesServiceClientUntilClose(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &fakeTransport{t: t, calls: []transportCall{
-				{resp: successResponse(MessageAllocateClientID, tlv.Bytes(0x01, []byte{byte(ServiceDMS), 5}))},
-				{resp: successResponse(MessageDMSGetMSISDN, tlv.Bytes(dmsTLVVoiceNumber, []byte("first")))},
-				{resp: successResponse(MessageDMSGetMSISDN, tlv.Bytes(dmsTLVVoiceNumber, []byte("second")))},
+				{resp: successResponse(ctl.MessageGetClientID, tlv.Bytes(0x01, []byte{byte(dms.Service), 5}))},
+				{resp: successResponse(dms.MessageGetMsisdn, tlv.Bytes(0x01, []byte("first")))},
+				{resp: successResponse(dms.MessageGetMsisdn, tlv.Bytes(0x01, []byte("second")))},
 				{
 					check: func(req Request) {
-						assertTLV(t, req.TLVs, 0x01, []byte{byte(ServiceDMS), 5})
+						assertTLV(t, req.TLVs, 0x01, []byte{byte(dms.Service), 5})
 					},
-					resp: successResponse(MessageReleaseClientID),
+					resp: successResponse(ctl.MessageReleaseClientID),
 				},
 			}}
 			reader := &Client{transport: transport, slot: 1}
 
 			for _, want := range []string{"first", "second"} {
-				got, err := reader.MSISDN(context.Background())
+				got, err := Call(context.Background(), reader, &dms.GetMsisdnRequest{})
 				if err != nil {
 					t.Fatalf("MSISDN() error = %v", err)
 				}
@@ -668,17 +679,17 @@ func TestAllocateServiceClientIDRejectsMalformedTLV(t *testing.T) {
 		name  string
 		value []byte
 	}{
-		{name: "truncated", value: []byte{byte(ServiceDMS)}},
-		{name: "trailing byte", value: []byte{byte(ServiceDMS), 5, 0}},
+		{name: "truncated", value: []byte{byte(dms.Service)}},
+		{name: "trailing byte", value: []byte{byte(dms.Service), 5, 0}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &fakeTransport{t: t, calls: []transportCall{{
-				resp: successResponse(MessageAllocateClientID, tlv.Bytes(0x01, tt.value)),
+				resp: successResponse(ctl.MessageGetClientID, tlv.Bytes(0x01, tt.value)),
 			}}}
 			client := &Client{transport: transport}
-			if _, err := client.allocateServiceClientIDLocked(context.Background(), ServiceDMS); err == nil {
+			if _, err := client.allocateServiceClientIDLocked(context.Background(), dms.Service); err == nil {
 				t.Fatal("allocateServiceClientIDLocked() error = nil, want non-nil")
 			}
 		})
@@ -693,35 +704,35 @@ func TestAllocateServiceClientIDValidatesOwnership(t *testing.T) {
 	}{
 		{
 			name:        "service mismatch releases returned client",
-			value:       []byte{byte(ServiceNAS), 5},
+			value:       []byte{byte(nas.Service), 5},
 			wantRelease: true,
 		},
 		{
 			name:  "reserved client ID",
-			value: []byte{byte(ServiceDMS), 0},
+			value: []byte{byte(dms.Service), 0},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := []transportCall{{
-				resp: successResponse(MessageAllocateClientID, tlv.Bytes(0x01, tt.value)),
+				resp: successResponse(ctl.MessageGetClientID, tlv.Bytes(0x01, tt.value)),
 			}}
 			if tt.wantRelease {
 				calls = append(calls, transportCall{
 					check: func(req Request) {
-						if req.Service != ServiceControl || req.MessageID != MessageReleaseClientID {
+						if req.Service != ctl.Service || req.MessageID != ctl.MessageReleaseClientID {
 							t.Fatalf("cleanup request = %+v, want CID release", req)
 						}
 						assertTLV(t, req.TLVs, 0x01, tt.value)
 					},
-					resp: successResponse(MessageReleaseClientID),
+					resp: successResponse(ctl.MessageReleaseClientID),
 				})
 			}
 			transport := &fakeTransport{t: t, calls: calls}
 			client := &Client{transport: transport}
 
-			if _, err := client.allocateServiceClientIDLocked(t.Context(), ServiceDMS); err == nil {
+			if _, err := client.allocateServiceClientIDLocked(t.Context(), dms.Service); err == nil {
 				t.Fatal("allocateServiceClientIDLocked() error = nil, want ownership validation error")
 			}
 			if got := transport.callCount(); got != len(calls) {
@@ -742,14 +753,14 @@ func TestQMUXClientIDRejectsExtendedService(t *testing.T) {
 		{
 			name: "allocate",
 			run: func(ctx context.Context, client *Client) error {
-				_, err := client.allocateServiceClientID(ctx, ServiceSSC)
+				_, err := client.allocateServiceClientID(ctx, ssc.Service)
 				return err
 			},
 		},
 		{
 			name: "release",
 			run: func(ctx context.Context, client *Client) error {
-				return client.releaseServiceClientID(ctx, ServiceIMSDCM, 7)
+				return client.releaseServiceClientID(ctx, imsdcm.Service, 7)
 			},
 		},
 	}
@@ -780,16 +791,16 @@ func TestReleaseServiceClientIDAcceptsAlreadyInvalid(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &fakeTransport{t: t, calls: []transportCall{{
-				resp: errorResponse(MessageReleaseClientID, QMIErrorInvalidClientID),
+				resp: errorResponse(ctl.MessageReleaseClientID, QMIErrorInvalidClientID),
 			}}}
-			allocated := allocatedClientID{service: ServiceDMS, clientID: 5}
+			allocated := allocatedClientID{service: dms.Service, clientID: 5}
 			client := &Client{
 				transport:          transport,
-				clientIDs:          map[ServiceType]uint8{ServiceDMS: 5},
+				clientIDs:          map[ServiceType]uint8{dms.Service: 5},
 				allocatedClientIDs: map[allocatedClientID]struct{}{allocated: {}},
 			}
 
-			if err := client.releaseServiceClientID(context.Background(), ServiceDMS, 5); err != nil {
+			if err := client.releaseServiceClientID(context.Background(), dms.Service, 5); err != nil {
 				t.Fatalf("releaseServiceClientID() error = %v", err)
 			}
 			if len(client.allocatedClientIDs) != 0 {
@@ -809,20 +820,20 @@ func TestClientReallocatesInvalidServiceClient(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &fakeTransport{t: t, calls: []transportCall{
-				{resp: successResponse(MessageAllocateClientID, tlv.Bytes(0x01, []byte{byte(ServiceDMS), 5}))},
-				{resp: errorResponse(MessageDMSGetMSISDN, QMIErrorInvalidClientID)},
-				{resp: successResponse(MessageAllocateClientID, tlv.Bytes(0x01, []byte{byte(ServiceDMS), 6}))},
-				{resp: successResponse(MessageDMSGetMSISDN, tlv.Bytes(dmsTLVVoiceNumber, []byte("recovered")))},
+				{resp: successResponse(ctl.MessageGetClientID, tlv.Bytes(0x01, []byte{byte(dms.Service), 5}))},
+				{resp: errorResponse(dms.MessageGetMsisdn, QMIErrorInvalidClientID)},
+				{resp: successResponse(ctl.MessageGetClientID, tlv.Bytes(0x01, []byte{byte(dms.Service), 6}))},
+				{resp: successResponse(dms.MessageGetMsisdn, tlv.Bytes(0x01, []byte("recovered")))},
 				{
 					check: func(req Request) {
-						assertTLV(t, req.TLVs, 0x01, []byte{byte(ServiceDMS), 6})
+						assertTLV(t, req.TLVs, 0x01, []byte{byte(dms.Service), 6})
 					},
-					resp: successResponse(MessageReleaseClientID),
+					resp: successResponse(ctl.MessageReleaseClientID),
 				},
 			}}
 			reader := &Client{transport: transport, slot: 1}
 
-			got, err := reader.MSISDN(context.Background())
+			got, err := Call(context.Background(), reader, &dms.GetMsisdnRequest{})
 			if err != nil {
 				t.Fatalf("MSISDN() error = %v", err)
 			}
@@ -847,13 +858,13 @@ func TestClientNextTransactionIDSkipsZero(t *testing.T) {
 		{
 			name:    "control wraps after 255",
 			ctlTxn:  0xFE,
-			service: ServiceControl,
+			service: ctl.Service,
 			want:    []uint16{0xFF, 0x01},
 		},
 		{
 			name:    "service wraps after 65535",
 			txn:     0xFFFE,
-			service: ServiceUIM,
+			service: uim.Service,
 			want:    []uint16{0xFFFF, 0x0001},
 		},
 	}
@@ -873,7 +884,7 @@ func TestClientNextTransactionIDSkipsZero(t *testing.T) {
 func TestSendEnvelopeRejectsServiceBoundTransport(t *testing.T) {
 	transport := &serviceBoundFakeTransport{
 		fakeTransport: fakeTransport{t: t},
-		service:       ServiceUIM,
+		service:       uim.Service,
 	}
 	reader := &Client{
 		transport: transport,
@@ -906,7 +917,7 @@ func TestSendEnvelopeRejectsLongEnvelope(t *testing.T) {
 		},
 		{
 			name:     "above raw envelope limit",
-			envelope: bytes.Repeat([]byte{0xD1}, catRawEnvelopeMaxLength+1),
+			envelope: bytes.Repeat([]byte{0xD1}, cat2.EnvelopeDataMaxLength+1),
 			wantErr:  "exceeds QMI CAT raw envelope limit",
 		},
 	}
@@ -943,7 +954,7 @@ func TestSendEnvelopeRequiresRawResponseTLV(t *testing.T) {
 		{
 			name:    "truncated response",
 			tlvs:    tlv.TLVs{tlv.Bytes(0x10, []byte{0x90, 0x00})},
-			wantErr: "raw response TLV is truncated",
+			wantErr: "unexpected EOF",
 		},
 	}
 
@@ -953,7 +964,7 @@ func TestSendEnvelopeRequiresRawResponseTLV(t *testing.T) {
 				transport: &fakeTransport{
 					t: t,
 					calls: []transportCall{{
-						resp: successResponse(MessageSendEnvelope, tt.tlvs...),
+						resp: successResponse(cat2.MessageSendEnvelopeCmd, tt.tlvs...),
 					}},
 				},
 				slot:       1,
@@ -977,56 +988,56 @@ func TestClientUIMMessages(t *testing.T) {
 			calls: []transportCall{
 				{
 					check: func(req Request) {
-						if req.MessageID != MessageGetFileAttributes {
-							t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, MessageGetFileAttributes)
+						if req.MessageID != uim.MessageGetFileAttributes {
+							t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, uim.MessageGetFileAttributes)
 						}
-						assertTLV(t, req.TLVs, 0x01, []byte{byte(SessionPrimaryGWProvisioning), 0x00})
+						assertTLV(t, req.TLVs, 0x01, []byte{byte(uim.SessionTypePrimaryGW), 0x00})
 						assertTLV(t, req.TLVs, 0x02, []byte{0xE2, 0x2F, 0x02, 0x00, 0x3F})
 					},
-					resp: successResponse(MessageGetFileAttributes,
+					resp: successResponse(uim.MessageGetFileAttributes,
 						tlv.Bytes(0x10, []byte{0x90, 0x00}),
 						tlv.Bytes(0x11, encodeFileAttributes(10, 0x2FE2, 0, 0, 0, []byte{0x62, 0x08, 0x82, 0x02, 0x41, 0x21, 0x80, 0x02, 0x00, 0x0A})),
 					),
 				},
 				{
 					check: func(req Request) {
-						if req.MessageID != MessageReadTransparent {
-							t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, MessageReadTransparent)
+						if req.MessageID != uim.MessageReadTransparent {
+							t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, uim.MessageReadTransparent)
 						}
-						assertTLV(t, req.TLVs, 0x01, []byte{byte(SessionPrimaryGWProvisioning), 0x00})
+						assertTLV(t, req.TLVs, 0x01, []byte{byte(uim.SessionTypePrimaryGW), 0x00})
 						assertTLV(t, req.TLVs, 0x02, []byte{0x07, 0x6F, 0x04, 0x00, 0x3F, 0xFF, 0x7F})
 						assertTLV(t, req.TLVs, 0x03, []byte{0x00, 0x00, 0x09, 0x00})
 					},
-					resp: successResponse(MessageReadTransparent,
+					resp: successResponse(uim.MessageReadTransparent,
 						tlv.Bytes(0x10, []byte{0x90, 0x00}),
 						tlv.Bytes(0x11, encodeLengthPrefixed([]byte{0x08, 0x09, 0x10, 0x10, 0x10, 0x32, 0x54, 0x76, 0x98})),
 					),
 				},
 				{
 					check: func(req Request) {
-						assertTLV(t, req.TLVs, 0x01, append([]byte{byte(SessionNonProvisioningSlot1), byte(len(isimAID))}, isimAID...))
+						assertTLV(t, req.TLVs, 0x01, append([]byte{byte(uim.SessionTypeNonprovisioningSlot1), byte(len(isimAID))}, isimAID...))
 						assertTLV(t, req.TLVs, 0x02, []byte{0x04, 0x6F, 0x00})
 						assertTLV(t, req.TLVs, 0x03, []byte{0x01, 0x00, 0x20, 0x00})
 					},
-					resp: successResponse(MessageReadRecord,
+					resp: successResponse(uim.MessageReadRecord,
 						tlv.Bytes(0x10, []byte{0x90, 0x00}),
 						tlv.Bytes(0x11, encodeLengthPrefixed(tlvTextRecord("sip:alice@ims.example.com", 32))),
 					),
 				},
 				{
 					check: func(req Request) {
-						if req.MessageID != MessageAuthenticate {
-							t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, MessageAuthenticate)
+						if req.MessageID != uim.MessageAuthenticate {
+							t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, uim.MessageAuthenticate)
 						}
-						assertTLV(t, req.TLVs, 0x01, []byte{byte(SessionPrimaryGWProvisioning), 0x00})
+						assertTLV(t, req.TLVs, 0x01, []byte{byte(uim.SessionTypePrimaryGW), 0x00})
 						assertTLV(t, req.TLVs, 0x02, []byte{
-							byte(AuthContext3G),
+							byte(uim.AuthContext3gSec),
 							0x22, 0x00,
 							0x10, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
 							0x10, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
 						})
 					},
-					resp: successResponse(MessageAuthenticate,
+					resp: successResponse(uim.MessageAuthenticate,
 						tlv.Bytes(0x10, []byte{0x90, 0x00}),
 						tlv.Bytes(0x11, encodeLengthPrefixed([]byte{0xDC, 0x00})),
 					),
@@ -1034,11 +1045,11 @@ func TestClientUIMMessages(t *testing.T) {
 			},
 		},
 		slot:      1,
-		clientIDs: map[ServiceType]uint8{ServiceUIM: 7},
+		clientIDs: map[ServiceType]uint8{uim.Service: 7},
 	}
 
 	attrs, err := reader.FileAttributes(context.Background(), File{
-		Session: SessionPrimaryGWProvisioning,
+		Session: uim.SessionTypePrimaryGW,
 		Path:    []byte{0x3F, 0x00, 0x2F, 0xE2},
 	})
 	if err != nil {
@@ -1049,7 +1060,7 @@ func TestClientUIMMessages(t *testing.T) {
 	}
 
 	imsiRaw, err := reader.ReadTransparent(context.Background(), TransparentRead{
-		File:   File{Session: SessionPrimaryGWProvisioning, Path: []byte{0x3F, 0x00, 0x7F, 0xFF, 0x6F, 0x07}},
+		File:   File{Session: uim.SessionTypePrimaryGW, Path: []byte{0x3F, 0x00, 0x7F, 0xFF, 0x6F, 0x07}},
 		Length: 9,
 	})
 	if err != nil {
@@ -1060,7 +1071,7 @@ func TestClientUIMMessages(t *testing.T) {
 	}
 
 	impuRaw, err := reader.ReadRecord(context.Background(), RecordRead{
-		File:   File{Session: SessionNonProvisioningSlot1, AID: isimAID, Path: []byte{0x6F, 0x04}},
+		File:   File{Session: uim.SessionTypeNonprovisioningSlot1, AID: isimAID, Path: []byte{0x6F, 0x04}},
 		Record: 1,
 		Length: 32,
 	})
@@ -1071,11 +1082,12 @@ func TestClientUIMMessages(t *testing.T) {
 		t.Fatalf("ReadRecord() = %X", impuRaw)
 	}
 
-	auth, err := reader.Authenticate(context.Background(), AuthenticateRequest{
-		Session: SessionPrimaryGWProvisioning,
-		Context: AuthContext3G,
-		Rand:    bytes.Repeat([]byte{0x01}, 16),
-		AUTN:    bytes.Repeat([]byte{0x02}, 16),
+	auth, err := reader.Authenticate(context.Background(), uim.AuthenticateRequest{
+		SessionInformation: uim.SessionInformationType{SessionType: uim.SessionTypePrimaryGW},
+		AuthenticationData: uim.AuthenticationDataType{
+			Context: uim.AuthContext3gSec,
+			Data:    append(append(append([]byte{16}, bytes.Repeat([]byte{1}, 16)...), 16), bytes.Repeat([]byte{2}, 16)...),
+		},
 	})
 	if err != nil {
 		t.Fatalf("Authenticate() error = %v", err)
@@ -1092,33 +1104,36 @@ func TestClientAuthenticateUsesISIMContext(t *testing.T) {
 			t: t,
 			calls: []transportCall{{
 				check: func(req Request) {
-					if req.MessageID != MessageAuthenticate {
-						t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, MessageAuthenticate)
+					if req.MessageID != uim.MessageAuthenticate {
+						t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, uim.MessageAuthenticate)
 					}
-					assertTLV(t, req.TLVs, 0x01, append([]byte{byte(SessionCardSlot1), byte(len(isimAID))}, isimAID...))
+					assertTLV(t, req.TLVs, 0x01, append([]byte{byte(uim.SessionTypeCardOnSlot1), byte(len(isimAID))}, isimAID...))
 					assertTLV(t, req.TLVs, 0x02, []byte{
-						byte(AuthContextIMSAKA),
+						byte(uim.AuthContextIMSAKASec),
 						0x22, 0x00,
 						0x10, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
 						0x10, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
 					})
 				},
-				resp: successResponse(MessageAuthenticate,
+				resp: successResponse(uim.MessageAuthenticate,
 					tlv.Bytes(0x10, []byte{0x90, 0x00}),
 					tlv.Bytes(0x11, encodeLengthPrefixed([]byte{0xDC, 0x00})),
 				),
 			}},
 		},
 		slot:      1,
-		clientIDs: map[ServiceType]uint8{ServiceUIM: 7},
+		clientIDs: map[ServiceType]uint8{uim.Service: 7},
 	}
 
-	auth, err := reader.Authenticate(context.Background(), AuthenticateRequest{
-		Session: SessionCardSlot1,
-		AID:     isimAID,
-		Context: AuthContextIMSAKA,
-		Rand:    bytes.Repeat([]byte{0x01}, 16),
-		AUTN:    bytes.Repeat([]byte{0x02}, 16),
+	auth, err := reader.Authenticate(context.Background(), uim.AuthenticateRequest{
+		SessionInformation: uim.SessionInformationType{
+			SessionType: uim.SessionTypeCardOnSlot1,
+			AID:         isimAID,
+		},
+		AuthenticationData: uim.AuthenticationDataType{
+			Context: uim.AuthContextIMSAKASec,
+			Data:    append(append(append([]byte{16}, bytes.Repeat([]byte{1}, 16)...), 16), bytes.Repeat([]byte{2}, 16)...),
+		},
 	})
 	if err != nil {
 		t.Fatalf("Authenticate() error = %v", err)
@@ -1135,7 +1150,7 @@ func TestReadTransparentRejectsLongResponse(t *testing.T) {
 			calls: []transportCall{
 				{
 					resp: errorResponse(
-						MessageReadTransparent,
+						uim.MessageReadTransparent,
 						QMIErrorInsufficientResources,
 						tlv.Uint(0x15, uint32(1)),
 					),
@@ -1143,11 +1158,11 @@ func TestReadTransparentRejectsLongResponse(t *testing.T) {
 			},
 		},
 		slot:      1,
-		clientIDs: map[ServiceType]uint8{ServiceUIM: 7},
+		clientIDs: map[ServiceType]uint8{uim.Service: 7},
 	}
 
 	_, err := reader.ReadTransparent(context.Background(), TransparentRead{
-		File:   File{Session: SessionPrimaryGWProvisioning, Path: []byte{0x3F, 0x00, 0x6F, 0x07}},
+		File:   File{Session: uim.SessionTypePrimaryGW, Path: []byte{0x3F, 0x00, 0x6F, 0x07}},
 		Length: 9,
 	})
 	if err == nil || !strings.Contains(err.Error(), "long response is not supported") {
@@ -1161,16 +1176,16 @@ func TestReadRecordRejectsResponseIndication(t *testing.T) {
 			t: t,
 			calls: []transportCall{
 				{
-					resp: successResponse(MessageReadRecord, tlv.Uint(0x13, uint32(7))),
+					resp: successResponse(uim.MessageReadRecord, tlv.Uint(0x13, uint32(7))),
 				},
 			},
 		},
 		slot:      1,
-		clientIDs: map[ServiceType]uint8{ServiceUIM: 7},
+		clientIDs: map[ServiceType]uint8{uim.Service: 7},
 	}
 
 	_, err := reader.ReadRecord(context.Background(), RecordRead{
-		File:   File{Session: SessionPrimaryGWProvisioning, Path: []byte{0x3F, 0x00, 0x6F, 0x04}},
+		File:   File{Session: uim.SessionTypePrimaryGW, Path: []byte{0x3F, 0x00, 0x6F, 0x04}},
 		Record: 1,
 		Length: 32,
 	})
@@ -1186,26 +1201,26 @@ func TestClientSMSPPDownloadUsesCATEnvelope(t *testing.T) {
 			calls: []transportCall{
 				{
 					check: func(req Request) {
-						if req.Service != ServiceControl || req.MessageID != MessageGetVersionInfo {
+						if req.Service != ctl.Service || req.MessageID != ctl.MessageGetVersionInfo {
 							t.Fatalf("request = service %#x message 0x%04X, want service version info", req.Service, req.MessageID)
 						}
 					},
-					resp: successResponse(MessageGetVersionInfo, tlv.Bytes(0x01, encodeServiceVersions(
-						serviceVersion{Service: ServiceCAT2, Major: 2, Minor: 24},
+					resp: successResponse(ctl.MessageGetVersionInfo, tlv.Bytes(0x01, encodeServiceVersions(
+						ctl.ServiceVersionType{QMISvcType: uint8(cat2.Service), MajorVer: 2, MinorVer: 24},
 					))),
 				},
 				{
 					check: func(req Request) {
-						if req.Service != ServiceControl || req.MessageID != MessageAllocateClientID {
+						if req.Service != ctl.Service || req.MessageID != ctl.MessageGetClientID {
 							t.Fatalf("request = service %#x message 0x%04X, want CAT2 client allocation", req.Service, req.MessageID)
 						}
-						assertTLV(t, req.TLVs, 0x01, []byte{byte(ServiceCAT2)})
+						assertTLV(t, req.TLVs, 0x01, []byte{byte(cat2.Service)})
 					},
-					resp: successResponse(MessageAllocateClientID, tlv.Bytes(0x01, []byte{byte(ServiceCAT2), 9})),
+					resp: successResponse(ctl.MessageGetClientID, tlv.Bytes(0x01, []byte{byte(cat2.Service), 9})),
 				},
 				{
 					check: func(req Request) {
-						if req.Service != ServiceCAT2 || req.ClientID != 9 || req.MessageID != MessageSendEnvelope {
+						if req.Service != cat2.Service || req.ClientID != 9 || req.MessageID != cat2.MessageSendEnvelopeCmd {
 							t.Fatalf("request = service %#x client %d message 0x%04X, want CAT2 envelope", req.Service, req.ClientID, req.MessageID)
 						}
 						assertTLV(t, req.TLVs, 0x01, []byte{
@@ -1218,12 +1233,12 @@ func TestClientSMSPPDownloadUsesCATEnvelope(t *testing.T) {
 						})
 						assertTLV(t, req.TLVs, 0x10, []byte{0x01})
 					},
-					resp: successResponse(MessageSendEnvelope, tlv.Bytes(0x10, []byte{0x90, 0x00, 0x00})),
+					resp: successResponse(cat2.MessageSendEnvelopeCmd, tlv.Bytes(0x10, []byte{0x90, 0x00, 0x00})),
 				},
 			},
 		},
 		slot:      1,
-		clientIDs: map[ServiceType]uint8{ServiceUIM: 7},
+		clientIDs: map[ServiceType]uint8{uim.Service: 7},
 	}
 
 	got, err := reader.SendEnvelope(context.Background(), smsPPEnvelope())
@@ -1242,26 +1257,26 @@ func TestClientSMSPPDownloadUsesCATWhenOnlyCATIsExposed(t *testing.T) {
 			calls: []transportCall{
 				{
 					check: func(req Request) {
-						if req.Service != ServiceControl || req.MessageID != MessageGetVersionInfo {
+						if req.Service != ctl.Service || req.MessageID != ctl.MessageGetVersionInfo {
 							t.Fatalf("request = service %#x message 0x%04X, want service version info", req.Service, req.MessageID)
 						}
 					},
-					resp: successResponse(MessageGetVersionInfo, tlv.Bytes(0x01, encodeServiceVersions(
-						serviceVersion{Service: ServiceCAT, Major: 1, Minor: 0},
+					resp: successResponse(ctl.MessageGetVersionInfo, tlv.Bytes(0x01, encodeServiceVersions(
+						ctl.ServiceVersionType{QMISvcType: uint8(ServiceCAT), MajorVer: 1, MinorVer: 0},
 					))),
 				},
 				{
 					check: func(req Request) {
-						if req.Service != ServiceControl || req.MessageID != MessageAllocateClientID {
+						if req.Service != ctl.Service || req.MessageID != ctl.MessageGetClientID {
 							t.Fatalf("request = service %#x message 0x%04X, want CAT client allocation", req.Service, req.MessageID)
 						}
 						assertTLV(t, req.TLVs, 0x01, []byte{byte(ServiceCAT)})
 					},
-					resp: successResponse(MessageAllocateClientID, tlv.Bytes(0x01, []byte{byte(ServiceCAT), 10})),
+					resp: successResponse(ctl.MessageGetClientID, tlv.Bytes(0x01, []byte{byte(ServiceCAT), 10})),
 				},
 				{
 					check: func(req Request) {
-						if req.Service != ServiceCAT || req.ClientID != 10 || req.MessageID != MessageSendEnvelope {
+						if req.Service != ServiceCAT || req.ClientID != 10 || req.MessageID != cat2.MessageSendEnvelopeCmd {
 							t.Fatalf("request = service %#x client %d message 0x%04X, want CAT envelope", req.Service, req.ClientID, req.MessageID)
 						}
 						assertTLV(t, req.TLVs, 0x01, []byte{
@@ -1274,12 +1289,12 @@ func TestClientSMSPPDownloadUsesCATWhenOnlyCATIsExposed(t *testing.T) {
 						})
 						assertTLV(t, req.TLVs, 0x10, []byte{0x01})
 					},
-					resp: successResponse(MessageSendEnvelope, tlv.Bytes(0x10, []byte{0x90, 0x00, 0x00})),
+					resp: successResponse(cat2.MessageSendEnvelopeCmd, tlv.Bytes(0x10, []byte{0x90, 0x00, 0x00})),
 				},
 			},
 		},
 		slot:      1,
-		clientIDs: map[ServiceType]uint8{ServiceUIM: 7},
+		clientIDs: map[ServiceType]uint8{uim.Service: 7},
 	}
 
 	got, err := reader.SendEnvelope(context.Background(), smsPPEnvelope())
@@ -1301,36 +1316,36 @@ func TestClientSMSPPDownloadDoesNotFallbackAfterCAT2EnvelopeError(t *testing.T) 
 			calls: []transportCall{
 				{
 					check: func(req Request) {
-						if req.Service != ServiceControl || req.MessageID != MessageGetVersionInfo {
+						if req.Service != ctl.Service || req.MessageID != ctl.MessageGetVersionInfo {
 							t.Fatalf("request = service %#x message 0x%04X, want service version info", req.Service, req.MessageID)
 						}
 					},
-					resp: successResponse(MessageGetVersionInfo, tlv.Bytes(0x01, encodeServiceVersions(
-						serviceVersion{Service: ServiceCAT2, Major: 2, Minor: 24},
-						serviceVersion{Service: ServiceCAT, Major: 1, Minor: 0},
+					resp: successResponse(ctl.MessageGetVersionInfo, tlv.Bytes(0x01, encodeServiceVersions(
+						ctl.ServiceVersionType{QMISvcType: uint8(cat2.Service), MajorVer: 2, MinorVer: 24},
+						ctl.ServiceVersionType{QMISvcType: uint8(ServiceCAT), MajorVer: 1, MinorVer: 0},
 					))),
 				},
 				{
 					check: func(req Request) {
-						if req.Service != ServiceControl || req.MessageID != MessageAllocateClientID {
+						if req.Service != ctl.Service || req.MessageID != ctl.MessageGetClientID {
 							t.Fatalf("request = service %#x message 0x%04X, want CAT2 client allocation", req.Service, req.MessageID)
 						}
-						assertTLV(t, req.TLVs, 0x01, []byte{byte(ServiceCAT2)})
+						assertTLV(t, req.TLVs, 0x01, []byte{byte(cat2.Service)})
 					},
-					resp: successResponse(MessageAllocateClientID, tlv.Bytes(0x01, []byte{byte(ServiceCAT2), 9})),
+					resp: successResponse(ctl.MessageGetClientID, tlv.Bytes(0x01, []byte{byte(cat2.Service), 9})),
 				},
 				{
 					check: func(req Request) {
-						if req.Service != ServiceCAT2 || req.ClientID != 9 || req.MessageID != MessageSendEnvelope {
+						if req.Service != cat2.Service || req.ClientID != 9 || req.MessageID != cat2.MessageSendEnvelopeCmd {
 							t.Fatalf("request = service %#x client %d message 0x%04X, want CAT2 envelope", req.Service, req.ClientID, req.MessageID)
 						}
 					},
-					resp: errorResponse(MessageSendEnvelope, QMIErrorInvalidOperation),
+					resp: errorResponse(cat2.MessageSendEnvelopeCmd, QMIErrorInvalidOperation),
 				},
 			},
 		},
 		slot:      1,
-		clientIDs: map[ServiceType]uint8{ServiceUIM: 7},
+		clientIDs: map[ServiceType]uint8{uim.Service: 7},
 	}
 
 	if _, err := reader.SendEnvelope(context.Background(), smsPPEnvelope()); err == nil || !strings.Contains(err.Error(), "invalid operation") {
@@ -1351,7 +1366,7 @@ func TestEnsureSlotActivated(t *testing.T) {
 			slot: 2,
 			ctx:  context.Background,
 			calls: []transportCall{
-				{resp: successResponse(MessageGetSlotStatus, tlv.Bytes(0x10, encodeSlotStatus(2)))},
+				{resp: successResponse(uim.MessageGetSlotsStatus, tlv.Bytes(0x10, encodeSlotStatus(2)))},
 			},
 		},
 		{
@@ -1359,17 +1374,17 @@ func TestEnsureSlotActivated(t *testing.T) {
 			slot: 2,
 			ctx:  context.Background,
 			calls: []transportCall{
-				{resp: successResponse(MessageGetSlotStatus, tlv.Bytes(0x10, encodeSlotStatus(1)))},
+				{resp: successResponse(uim.MessageGetSlotsStatus, tlv.Bytes(0x10, encodeSlotStatus(1)))},
 				{
 					check: func(req Request) {
 						assertTLV(t, req.TLVs, 0x01, []byte{0x01})
 						assertTLV(t, req.TLVs, 0x02, []byte{0x02, 0x00, 0x00, 0x00})
 					},
-					resp: successResponse(MessageSwitchSlot),
+					resp: successResponse(uim.MessageSwitchSlot),
 				},
-				{resp: successResponse(MessageGetSlotStatus, tlv.Bytes(0x10, encodeSlotStatus(2)))},
-				{resp: successResponse(MessageGetCardStatus, tlv.Bytes(0x10, encodeCardStatus(false)))},
-				{resp: successResponse(MessageGetCardStatus, tlv.Bytes(0x10, encodeCardStatus(true)))},
+				{resp: successResponse(uim.MessageGetSlotsStatus, tlv.Bytes(0x10, encodeSlotStatus(2)))},
+				{resp: successResponse(uim.MessageGetCardStatus, tlv.Bytes(0x10, encodeCardStatus(false)))},
+				{resp: successResponse(uim.MessageGetCardStatus, tlv.Bytes(0x10, encodeCardStatus(true)))},
 			},
 		},
 		{
@@ -1377,7 +1392,7 @@ func TestEnsureSlotActivated(t *testing.T) {
 			slot: 1,
 			ctx:  context.Background,
 			calls: []transportCall{
-				{resp: errorResponse(MessageGetSlotStatus, QMIErrorNotSupported)},
+				{resp: errorResponse(uim.MessageGetSlotsStatus, QMIErrorNotSupported)},
 			},
 		},
 		{
@@ -1389,10 +1404,10 @@ func TestEnsureSlotActivated(t *testing.T) {
 				return ctx
 			},
 			calls: []transportCall{
-				{resp: successResponse(MessageGetSlotStatus, tlv.Bytes(0x10, encodeSlotStatus(1)))},
-				{resp: successResponse(MessageSwitchSlot)},
-				{resp: successResponse(MessageGetSlotStatus, tlv.Bytes(0x10, encodeSlotStatus(2)))},
-				{resp: successResponse(MessageGetCardStatus, tlv.Bytes(0x10, encodeCardStatus(false)))},
+				{resp: successResponse(uim.MessageGetSlotsStatus, tlv.Bytes(0x10, encodeSlotStatus(1)))},
+				{resp: successResponse(uim.MessageSwitchSlot)},
+				{resp: successResponse(uim.MessageGetSlotsStatus, tlv.Bytes(0x10, encodeSlotStatus(2)))},
+				{resp: successResponse(uim.MessageGetCardStatus, tlv.Bytes(0x10, encodeCardStatus(false)))},
 			},
 			wantErr: "waiting for card readiness",
 		},
@@ -1405,9 +1420,9 @@ func TestEnsureSlotActivated(t *testing.T) {
 				return ctx
 			},
 			calls: []transportCall{
-				{resp: successResponse(MessageGetSlotStatus, tlv.Bytes(0x10, encodeSlotStatus(1)))},
-				{resp: successResponse(MessageSwitchSlot)},
-				{resp: successResponse(MessageGetSlotStatus, tlv.Bytes(0x10, encodeSlotStatus(1)))},
+				{resp: successResponse(uim.MessageGetSlotsStatus, tlv.Bytes(0x10, encodeSlotStatus(1)))},
+				{resp: successResponse(uim.MessageSwitchSlot)},
+				{resp: successResponse(uim.MessageGetSlotsStatus, tlv.Bytes(0x10, encodeSlotStatus(1)))},
 			},
 			wantErr: "waiting for slot mapping",
 		},
@@ -1416,7 +1431,7 @@ func TestEnsureSlotActivated(t *testing.T) {
 			slot: 2,
 			ctx:  context.Background,
 			calls: []transportCall{
-				{resp: successResponse(MessageGetSlotStatus, tlv.Bytes(0x10, encodeInactiveSlotStatus(2)))},
+				{resp: successResponse(uim.MessageGetSlotsStatus, tlv.Bytes(0x10, encodeInactiveSlotStatus(2)))},
 			},
 			wantErr: "no active logical slot",
 		},
@@ -1427,7 +1442,7 @@ func TestEnsureSlotActivated(t *testing.T) {
 			reader := &Client{
 				transport: &fakeTransport{t: t, calls: tt.calls},
 				slot:      tt.slot,
-				clientIDs: map[ServiceType]uint8{ServiceUIM: 7},
+				clientIDs: map[ServiceType]uint8{uim.Service: 7},
 			}
 
 			err := reader.ActivateSlot(tt.ctx())
@@ -1449,22 +1464,22 @@ func TestClientCloseIsIdempotent(t *testing.T) {
 		calls: []transportCall{
 			{
 				check: func(req Request) {
-					if req.Service != ServiceControl {
-						t.Fatalf("Service = %v, want %v", req.Service, ServiceControl)
+					if req.Service != ctl.Service {
+						t.Fatalf("Service = %v, want %v", req.Service, ctl.Service)
 					}
 					if req.ClientID != 0 {
 						t.Fatalf("ClientID = %d, want 0", req.ClientID)
 					}
-					if req.MessageID != MessageReleaseClientID {
-						t.Fatalf("MessageID = 0x%04X, want 0x%04X", req.MessageID, MessageReleaseClientID)
+					if req.MessageID != ctl.MessageReleaseClientID {
+						t.Fatalf("MessageID = 0x%04X, want 0x%04X", req.MessageID, ctl.MessageReleaseClientID)
 					}
-					assertTLV(t, req.TLVs, 0x01, []byte{byte(ServiceUIM), 0x07})
+					assertTLV(t, req.TLVs, 0x01, []byte{byte(uim.Service), 0x07})
 				},
 				resp: Response{
-					Service:   ServiceControl,
-					MessageID: MessageReleaseClientID,
+					Service:   ctl.Service,
+					MessageID: ctl.MessageReleaseClientID,
 					TLVs: tlv.TLVs{
-						tlv.Bytes(qmiTLVResult, []byte{0x00, 0x00, 0x00, 0x00}),
+						tlv.Bytes(wire.ResultTag, []byte{0x00, 0x00, 0x00, 0x00}),
 					},
 				},
 			},
@@ -1473,7 +1488,7 @@ func TestClientCloseIsIdempotent(t *testing.T) {
 	reader := &Client{
 		transport: transport,
 		slot:      1,
-		clientIDs: map[ServiceType]uint8{ServiceUIM: 7},
+		clientIDs: map[ServiceType]uint8{uim.Service: 7},
 	}
 
 	if err := reader.Close(); err != nil {
@@ -1506,11 +1521,11 @@ func TestClientCloseAcceptsAlreadyInvalidClientID(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &fakeTransport{t: t, calls: []transportCall{{
-				resp: errorResponse(MessageReleaseClientID, QMIErrorInvalidClientID),
+				resp: errorResponse(ctl.MessageReleaseClientID, QMIErrorInvalidClientID),
 			}}}
 			client := &Client{
 				transport: transport,
-				clientIDs: map[ServiceType]uint8{ServiceUIM: 7},
+				clientIDs: map[ServiceType]uint8{uim.Service: 7},
 			}
 
 			if err := client.Close(); err != nil {
@@ -1529,7 +1544,7 @@ type expiredReleaseTransport struct {
 
 func (t *expiredReleaseTransport) Do(ctx context.Context, req Request) (Response, error) {
 	t.t.Helper()
-	if req.Service != ServiceControl || req.MessageID != MessageReleaseClientID {
+	if req.Service != ctl.Service || req.MessageID != ctl.MessageReleaseClientID {
 		t.t.Fatalf("unexpected close request: %+v", req)
 	}
 	t.idx++
@@ -1552,7 +1567,7 @@ func TestClientCloseStopsReleasingAfterDeadline(t *testing.T) {
 				transport := &expiredReleaseTransport{fakeTransport: fakeTransport{t: t, closeErr: tt.closeErr}}
 				client := &Client{
 					transport: transport,
-					clientIDs: map[ServiceType]uint8{ServiceDMS: 1, ServiceNAS: 2, ServiceUIM: 3},
+					clientIDs: map[ServiceType]uint8{dms.Service: 1, nas.Service: 2, uim.Service: 3},
 				}
 				err := client.Close()
 				if !errors.Is(err, context.DeadlineExceeded) {
@@ -1590,17 +1605,17 @@ func TestClientCloseCancelsInFlightRequests(t *testing.T) {
 	}{
 		{
 			name:           "service request",
-			service:        ServiceDMS,
-			blockedMessage: MessageDMSGetMSISDN,
+			service:        dms.Service,
+			blockedMessage: dms.MessageGetMsisdn,
 			call: func(ctx context.Context, client *Client) error {
-				_, err := client.MSISDN(ctx)
+				_, err := Call(ctx, client, &dms.GetMsisdnRequest{})
 				return err
 			},
 		},
 		{
 			name:           "incremental NAS request",
-			service:        ServiceNAS,
-			blockedMessage: MessageNASIncrementalNetworkScan,
+			service:        nas.Service,
+			blockedMessage: nas.MessagePerformIncrementalNetworkScan,
 			call: func(ctx context.Context, client *Client) error {
 				_, _, err := client.startNASIncrementalNetworkScan(ctx, 7, nil)
 				return err
@@ -1665,7 +1680,7 @@ func TestClientCloseCancelsInFlightRequests(t *testing.T) {
 			if requests[0].MessageID != tt.blockedMessage {
 				t.Fatalf("first MessageID = 0x%04X, want 0x%04X", requests[0].MessageID, tt.blockedMessage)
 			}
-			if requests[1].Service != ServiceControl || requests[1].MessageID != MessageReleaseClientID {
+			if requests[1].Service != ctl.Service || requests[1].MessageID != ctl.MessageReleaseClientID {
 				t.Fatalf("second request = %+v, want CID release", requests[1])
 			}
 			assertTLV(t, requests[1].TLVs, 0x01, []byte{byte(tt.service), 7})
@@ -1692,9 +1707,9 @@ func TestClientCloseCancelsDispatchedRequestBatch(t *testing.T) {
 			requests := make([]Request, tt.requestCount)
 			for i := range requests {
 				requests[i] = Request{
-					Service:   ServiceWDS,
+					Service:   wds.Service,
 					ClientID:  uint8(i + 1),
-					MessageID: MessageWDSStartNetworkInterface,
+					MessageID: wds.MessageStartNetworkInterface,
 				}
 			}
 
@@ -1766,7 +1781,7 @@ func TestClientCloseReleasesInFlightClientIDAllocation(t *testing.T) {
 		service  ServiceType
 		clientID uint8
 	}{
-		{name: "DMS allocation", service: ServiceDMS, clientID: 7},
+		{name: "DMS allocation", service: dms.Service, clientID: 7},
 	}
 
 	for _, tt := range tests {
@@ -1821,10 +1836,10 @@ func TestClientCloseReleasesInFlightClientIDAllocation(t *testing.T) {
 			if len(requests) != 2 {
 				t.Fatalf("Do() requests = %+v, want allocation and release", requests)
 			}
-			if requests[0].MessageID != MessageAllocateClientID {
+			if requests[0].MessageID != ctl.MessageGetClientID {
 				t.Fatalf("first request = %+v, want client ID allocation", requests[0])
 			}
-			if requests[1].MessageID != MessageReleaseClientID {
+			if requests[1].MessageID != ctl.MessageReleaseClientID {
 				t.Fatalf("second request = %+v, want client ID release", requests[1])
 			}
 			assertTLV(t, requests[1].TLVs, 0x01, []byte{byte(tt.service), tt.clientID})
@@ -1844,7 +1859,7 @@ func TestClientIDAllocationSurvivesCallerCancellation(t *testing.T) {
 		service  ServiceType
 		clientID uint8
 	}{
-		{name: "DMS allocation", service: ServiceDMS, clientID: 7},
+		{name: "DMS allocation", service: dms.Service, clientID: 7},
 	}
 
 	for _, tt := range tests {
@@ -1888,7 +1903,7 @@ func TestClientIDAllocationSurvivesCallerCancellation(t *testing.T) {
 			}
 
 			requests, _ := transport.snapshot()
-			if len(requests) != 2 || requests[1].MessageID != MessageReleaseClientID {
+			if len(requests) != 2 || requests[1].MessageID != ctl.MessageReleaseClientID {
 				t.Fatalf("Do() requests = %+v, want allocation followed by release", requests)
 			}
 			assertTLV(t, requests[1].TLVs, 0x01, []byte{byte(tt.service), tt.clientID})
@@ -1901,7 +1916,7 @@ func TestClientCloseCancelsTransportClientID(t *testing.T) {
 		name    string
 		service ServiceType
 	}{
-		{name: "QRTR service open", service: ServiceDMS},
+		{name: "QRTR service open", service: dms.Service},
 	}
 
 	for _, tt := range tests {
@@ -1966,7 +1981,7 @@ func TestClientRejectsWorkWhileClosing(t *testing.T) {
 		{
 			name: "service client allocation",
 			call: func(ctx context.Context, client *Client) error {
-				_, err := client.serviceClientID(ctx, ServiceDMS)
+				_, err := client.serviceClientID(ctx, dms.Service)
 				return err
 			},
 		},
@@ -2031,8 +2046,8 @@ func TestClientCloseSkipsReleaseAfterTransportFailure(t *testing.T) {
 				transport: transport,
 				slot:      1,
 				clientIDs: map[ServiceType]uint8{
-					ServiceUIM: 7,
-					ServiceWMS: 8,
+					uim.Service: 7,
+					wms.Service: 8,
 				},
 			}
 
@@ -2055,18 +2070,18 @@ func TestClientRejectsRequestsAfterClose(t *testing.T) {
 		calls: []transportCall{
 			{
 				check: func(req Request) {
-					if req.MessageID != MessageReleaseClientID {
+					if req.MessageID != ctl.MessageReleaseClientID {
 						t.Fatalf("MessageID = 0x%04X, want release client ID", req.MessageID)
 					}
 				},
-				resp: successResponse(MessageReleaseClientID),
+				resp: successResponse(ctl.MessageReleaseClientID),
 			},
 		},
 	}
 	reader := &Client{
 		transport: transport,
 		slot:      1,
-		clientIDs: map[ServiceType]uint8{ServiceUIM: 7},
+		clientIDs: map[ServiceType]uint8{uim.Service: 7},
 	}
 
 	if err := reader.Close(); err != nil {
@@ -2078,6 +2093,13 @@ func TestClientRejectsRequestsAfterClose(t *testing.T) {
 	if transport.idx != 1 {
 		t.Fatalf("Do() calls = %d, want only release client ID", transport.idx)
 	}
+}
+
+func withResultTLV(values tlv.TLVs) tlv.TLVs {
+	if _, ok := values.Find(wire.ResultTag); ok {
+		return values
+	}
+	return append(slices.Clip(values), tlv.Uint(wire.ResultTag, uint32(0)))
 }
 
 func assertTLV(t *testing.T, tlvs tlv.TLVs, typ byte, want []byte) {
@@ -2100,22 +2122,22 @@ func assertRequestTimeout(t *testing.T, req Request, want time.Duration) {
 
 func successResponse(id MessageID, tlvs ...tlv.TLV) Response {
 	return Response{
-		Service:   ServiceUIM,
+		Service:   uim.Service,
 		ClientID:  7,
 		MessageID: id,
 		TLVs: append(tlv.TLVs{
-			tlv.Bytes(qmiTLVResult, []byte{0x00, 0x00, 0x00, 0x00}),
+			tlv.Bytes(wire.ResultTag, []byte{0x00, 0x00, 0x00, 0x00}),
 		}, tlvs...),
 	}
 }
 
 func errorResponse(id MessageID, err QMIError, tlvs ...tlv.TLV) Response {
 	return Response{
-		Service:   ServiceUIM,
+		Service:   uim.Service,
 		ClientID:  7,
 		MessageID: id,
 		TLVs: append(tlv.TLVs{
-			tlv.Bytes(qmiTLVResult, []byte{0x01, 0x00, byte(err), byte(uint16(err) >> 8)}),
+			tlv.Bytes(wire.ResultTag, []byte{0x01, 0x00, byte(err), byte(uint16(err) >> 8)}),
 		}, tlvs...),
 	}
 }
@@ -2124,12 +2146,12 @@ func encodeLengthPrefixed(data []byte) []byte {
 	return append(binary.LittleEndian.AppendUint16(nil, uint16(len(data))), data...)
 }
 
-func encodeServiceVersions(versions ...serviceVersion) []byte {
+func encodeServiceVersions(versions ...ctl.ServiceVersionType) []byte {
 	out := []byte{byte(len(versions))}
 	for _, version := range versions {
-		out = append(out, byte(version.Service))
-		out = binary.LittleEndian.AppendUint16(out, version.Major)
-		out = binary.LittleEndian.AppendUint16(out, version.Minor)
+		out = append(out, byte(version.QMISvcType))
+		out = binary.LittleEndian.AppendUint16(out, version.MajorVer)
+		out = binary.LittleEndian.AppendUint16(out, version.MinorVer)
 	}
 	return out
 }
@@ -2165,9 +2187,9 @@ func encodeSlotStatus(activeSlot uint8) []byte {
 
 func encodeSlotInformation() []byte {
 	value := []byte{0x02}
-	value = binary.LittleEndian.AppendUint32(value, uint32(CardProtocolICC))
+	value = binary.LittleEndian.AppendUint32(value, uint32(uim.CardProtocolICC))
 	value = append(value, 0x01, 0x01, 0x3B, 0x00)
-	value = binary.LittleEndian.AppendUint32(value, uint32(CardProtocolUICC))
+	value = binary.LittleEndian.AppendUint32(value, uint32(uim.CardProtocolUICC))
 	value = append(value, 0x03, 0x02, 0x3B, 0x9F, 0x01)
 	return value
 }

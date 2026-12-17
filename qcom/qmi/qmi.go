@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/ctl"
 )
 
 const defaultProxyOpenTimeout = 5 * time.Second
@@ -233,10 +234,11 @@ func proxyDevice(cfg config) string {
 }
 
 func (t *Transport) openProxy(ctx context.Context, device string) error {
-	req := qcom.InternalOpenRequest{
-		TransactionID: 1,
-		DevicePath:    []byte(device),
-	}.Request()
+	req, err := qcom.NewRequest(&ctl.InternalProxyOpenRequest{DevicePath: device})
+	if err != nil {
+		return err
+	}
+	req.TransactionID = 1
 	req.Timeout = defaultProxyOpenTimeout
 
 	resp, err := t.Do(ctx, req)

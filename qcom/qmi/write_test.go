@@ -7,14 +7,15 @@ import (
 	"testing"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
 )
 
 func TestRequestWriteTo(t *testing.T) {
 	req := Request{Request: qcom.Request{
-		Service:       qcom.ServiceUIM,
+		Service:       uim.Service,
 		ClientID:      7,
 		TransactionID: 1,
-		MessageID:     qcom.MessageGetCardStatus,
+		MessageID:     uim.MessageGetCardStatus,
 	}}
 	wire, err := req.MarshalBinary()
 	if err != nil {

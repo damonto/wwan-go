@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/nas"
 )
 
 func (b *Backend) CellInfo(ctx context.Context) ([]CellInfo, error) {
@@ -29,26 +30,30 @@ func (b *Backend) CellInfo(ctx context.Context) ([]CellInfo, error) {
 			break
 		}
 	}
-	location, err := b.client.CellLocationInfo(ctx)
+	location, err := qcom.Call(ctx, b.client, &nas.GetCellLocationInfoRequest{})
 	if err == nil {
-		applyCellLocation(&cell, location)
+		applyCellLocation(&cell, *location)
 	} else if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	return []CellInfo{cell}, nil
 }
 
-func applyCellLocation(cell *CellInfo, location qcom.NASCellLocationInfo) {
+func applyCellLocation(cell *CellInfo, location nas.GetCellLocationInfoResponse) {
 	if cell == nil {
 		return
 	}
-	if location.LTEIntraEARFCNKnown {
-		cell.ARFCN = location.LTEIntraEARFCN
+	if cell.Technology&(TechnologyNR5GSA|TechnologyNR5GNSA) != 0 && location.NR5GARFCN != nil {
+		cell.ARFCN = *location.NR5GARFCN
+		return
+	}
+	if location.LTEIntraEARFCN != nil {
+		cell.ARFCN = *location.LTEIntraEARFCN
 		return
 	}
 	// Older Qualcomm firmware reports the serving EARFCN in the standard
 	// LTE intrafrequency TLV but omits the newer standalone EARFCN TLV.
-	if location.LTEIntraKnown {
+	if location.LTEIntra != nil {
 		cell.ARFCN = uint32(location.LTEIntra.EARFCN)
 	}
 }

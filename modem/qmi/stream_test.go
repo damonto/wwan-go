@@ -11,18 +11,21 @@ import (
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/dms"
+	"github.com/damonto/wwan-go/qcom/idl/nas"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
 
 type statusTransport struct {
 	mu                 sync.Mutex
-	mode               qcom.DMSOperatingMode
+	mode               dms.OperatingMode
 	hardwareRestricted bool
 	registered         bool
 	networkError       qcom.QMIError
 }
 
-func (t *statusTransport) setStatus(mode qcom.DMSOperatingMode, registered bool) {
+func (t *statusTransport) setStatus(mode dms.OperatingMode, registered bool) {
 	t.mu.Lock()
 	t.mode = mode
 	t.registered = registered
@@ -42,7 +45,7 @@ func (t *statusTransport) setNetworkError(err qcom.QMIError) {
 }
 
 type statusTransportSnapshot struct {
-	mode               qcom.DMSOperatingMode
+	mode               dms.OperatingMode
 	hardwareRestricted bool
 	registered         bool
 	networkError       qcom.QMIError
@@ -66,24 +69,24 @@ func (*statusTransport) ClientID(context.Context, qcom.ServiceType) (uint8, erro
 func (t *statusTransport) Do(_ context.Context, req qcom.Request) (qcom.Response, error) {
 	state := t.snapshot()
 	switch {
-	case req.Service == qcom.ServiceDMS && req.MessageID == qcom.MessageDMSGetOperatingMode:
+	case req.Service == dms.Service && req.MessageID == dms.MessageGetOperatingMode:
 		values := []tlv.TLV{tlv.Bytes(0x01, []byte{byte(state.mode)})}
 		if state.hardwareRestricted {
 			values = append(values, tlv.Bytes(0x11, []byte{1}))
 		}
 		return successfulStatusResponse(req, values...), nil
-	case req.Service == qcom.ServiceDMS && req.MessageID == qcom.MessageDMSSetEventReport:
+	case req.Service == dms.Service && req.MessageID == dms.MessageSetEventReport:
 		return successfulStatusResponse(req), nil
-	case req.Service == qcom.ServiceNAS && req.MessageID == qcom.MessageNASIndicationRegister:
+	case req.Service == nas.Service && req.MessageID == nas.MessageIndicationRegister:
 		return successfulStatusResponse(req), nil
-	case req.Service == qcom.ServiceUIM && req.MessageID == qcom.MessageGetCardStatus:
+	case req.Service == uim.Service && req.MessageID == uim.MessageGetCardStatus:
 		return successfulStatusResponse(req, tlv.Bytes(0x10, make([]byte, 9))), nil
-	case req.Service == qcom.ServiceNAS && req.MessageID == qcom.MessageNASGetServingSystem:
+	case req.Service == nas.Service && req.MessageID == nas.MessageGetServingSystem:
 		if state.networkError != qcom.QMIErrorNone {
 			return failedStatusResponse(req, state.networkError), nil
 		}
 		return successfulStatusResponse(req, servingSystemTLV(state.registered)), nil
-	case req.Service == qcom.ServiceNAS && req.MessageID == qcom.MessageNASGetSignalInfo:
+	case req.Service == nas.Service && req.MessageID == nas.MessageGetSigInfo:
 		return successfulStatusResponse(req), nil
 	default:
 		return qcom.Response{}, fmt.Errorf("test status transport: unexpected service 0x%X message 0x%04X", req.Service, req.MessageID)
@@ -115,7 +118,7 @@ func (t *statusIndicationTransport) Indications(
 	_ uint8,
 	message qcom.MessageID,
 ) (<-chan qcom.Indication, error) {
-	if service != qcom.ServiceDMS || message != qcom.MessageDMSSetEventReport {
+	if service != dms.Service || message != dms.MessageSetEventReport {
 		return nil, errors.New("test status transport: indication unavailable")
 	}
 	out := make(chan qcom.Indication, 1)
@@ -146,7 +149,7 @@ func (t *networkIndicationTransport) Indications(
 	_ uint8,
 	message qcom.MessageID,
 ) (<-chan qcom.Indication, error) {
-	if service != qcom.ServiceNAS || message != qcom.MessageNASGetServingSystem {
+	if service != nas.Service || message != nas.MessageGetServingSystem {
 		return nil, errors.New("test status transport: indication unavailable")
 	}
 	out := make(chan qcom.Indication, 1)
@@ -160,10 +163,10 @@ func (t *networkIndicationTransport) Indications(
 	return out, nil
 }
 
-func (t *statusIndicationTransport) emitOperatingMode(ctx context.Context, mode qcom.DMSOperatingMode) error {
+func (t *statusIndicationTransport) emitOperatingMode(ctx context.Context, mode dms.OperatingMode) error {
 	event := qcom.Indication{
-		Service:   qcom.ServiceDMS,
-		MessageID: qcom.MessageDMSSetEventReport,
+		Service:   dms.Service,
+		MessageID: dms.MessageSetEventReport,
 		TLVs:      tlv.TLVs{tlv.Bytes(0x14, []byte{byte(mode)})},
 	}
 	select {
@@ -180,8 +183,8 @@ func (t *statusIndicationTransport) emitWirelessDisabled(ctx context.Context, di
 		value = 1
 	}
 	event := qcom.Indication{
-		Service:   qcom.ServiceDMS,
-		MessageID: qcom.MessageDMSSetEventReport,
+		Service:   dms.Service,
+		MessageID: dms.MessageSetEventReport,
 		TLVs:      tlv.TLVs{tlv.Bytes(0x16, []byte{value})},
 	}
 	select {
@@ -219,19 +222,19 @@ func failedStatusResponse(req qcom.Request, err qcom.QMIError) qcom.Response {
 func servingSystemTLV(registered bool) tlv.TLV {
 	if registered {
 		return tlv.Bytes(0x01, []byte{
-			byte(qcom.NASRegistrationRegistered),
-			byte(qcom.NASAttachAttached),
-			byte(qcom.NASAttachAttached),
-			byte(qcom.NASSelectedNetwork3GPP),
+			byte(nas.Registered),
+			byte(nas.PsAttached),
+			byte(nas.PsAttached),
+			byte(nas.SelectedNetwork3GPP),
 			1,
-			byte(qcom.NASRadioInterfaceLTE),
+			byte(nas.RadioIfLTE),
 		})
 	}
 	return tlv.Bytes(0x01, []byte{
-		byte(qcom.NASRegistrationNotRegistered),
-		byte(qcom.NASAttachDetached),
-		byte(qcom.NASAttachDetached),
-		byte(qcom.NASSelectedNetwork3GPP),
+		byte(nas.NotRegistered),
+		byte(nas.PsDetached),
+		byte(nas.PsDetached),
+		byte(nas.SelectedNetwork3GPP),
 		0,
 	})
 }
@@ -270,14 +273,14 @@ func receiveStatus(ctx context.Context, t *testing.T, stream <-chan Result[Statu
 func TestBackendStatusNormalizesPower(t *testing.T) {
 	tests := []struct {
 		name               string
-		mode               qcom.DMSOperatingMode
+		mode               dms.OperatingMode
 		hardwareRestricted bool
 		networkError       qcom.QMIError
 		want               Status
 	}{
 		{
 			name: "online preserves network status",
-			mode: qcom.DMSOperatingModeOnline,
+			mode: dms.OpModeOnline,
 			want: Status{
 				Power:         PowerStateOn,
 				SIM:           SIMStateAbsent,
@@ -288,7 +291,7 @@ func TestBackendStatusNormalizesPower(t *testing.T) {
 		},
 		{
 			name:         "low power skips radio queries",
-			mode:         qcom.DMSOperatingModeLowPower,
+			mode:         dms.OpModeLowPower,
 			networkError: qcom.QMIErrorInternal,
 			want: Status{
 				Power:         PowerStateLow,
@@ -299,7 +302,7 @@ func TestBackendStatusNormalizesPower(t *testing.T) {
 		},
 		{
 			name:               "hardware restriction overrides online mode",
-			mode:               qcom.DMSOperatingModeOnline,
+			mode:               dms.OpModeOnline,
 			hardwareRestricted: true,
 			networkError:       qcom.QMIErrorInternal,
 			want: Status{
@@ -311,7 +314,7 @@ func TestBackendStatusNormalizesPower(t *testing.T) {
 		},
 		{
 			name:         "unknown mode clears radio status",
-			mode:         qcom.DMSOperatingModeResetting,
+			mode:         dms.OpModeResetting,
 			networkError: qcom.QMIErrorInternal,
 			want: Status{
 				SIM:           SIMStateAbsent,
@@ -321,7 +324,7 @@ func TestBackendStatusNormalizesPower(t *testing.T) {
 		},
 		{
 			name:         "online tolerates temporarily unavailable radio",
-			mode:         qcom.DMSOperatingModeOnline,
+			mode:         dms.OpModeOnline,
 			networkError: qcom.QMIErrorNoRadio,
 			want: Status{
 				Power: PowerStateOn,
@@ -351,13 +354,13 @@ func TestBackendStatusNormalizesPower(t *testing.T) {
 func TestBackendPowerStateUsesOperatingModeInfo(t *testing.T) {
 	tests := []struct {
 		name               string
-		mode               qcom.DMSOperatingMode
+		mode               dms.OperatingMode
 		hardwareRestricted bool
 		want               PowerState
 	}{
-		{name: "online", mode: qcom.DMSOperatingModeOnline, want: PowerStateOn},
-		{name: "hardware restricted", mode: qcom.DMSOperatingModeOnline, hardwareRestricted: true, want: PowerStateLow},
-		{name: "offline remains off", mode: qcom.DMSOperatingModeOffline, hardwareRestricted: true, want: PowerStateOff},
+		{name: "online", mode: dms.OpModeOnline, want: PowerStateOn},
+		{name: "hardware restricted", mode: dms.OpModeOnline, hardwareRestricted: true, want: PowerStateLow},
+		{name: "offline remains off", mode: dms.OpModeOffline, hardwareRestricted: true, want: PowerStateOff},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -386,7 +389,7 @@ func TestWatchStatusFallsBackToFullPolling(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &statusTransport{}
-			transport.setStatus(qcom.DMSOperatingModeOnline, true)
+			transport.setStatus(dms.OpModeOnline, true)
 			backend := newStatusTestBackend(t, transport)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
@@ -400,7 +403,7 @@ func TestWatchStatusFallsBackToFullPolling(t *testing.T) {
 				t.Fatalf("initial status = %+v, want registered LTE", first)
 			}
 
-			transport.setStatus(qcom.DMSOperatingModeOnline, false)
+			transport.setStatus(dms.OpModeOnline, false)
 			second := receiveStatus(ctx, t, stream)
 			if second.Registration != RegistrationIdle || second.PacketService != PacketServiceDetached || second.Technology != 0 {
 				t.Fatalf("polled status = %+v, want idle and detached", second)
@@ -418,7 +421,7 @@ func TestWatchStatusPollsPowerWithoutDMSIndications(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &networkIndicationTransport{statusTransport: &statusTransport{}}
-			transport.setStatus(qcom.DMSOperatingModeOnline, true)
+			transport.setStatus(dms.OpModeOnline, true)
 			backend := newStatusTestBackend(t, transport)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
@@ -451,7 +454,7 @@ func TestWatchStatusRefreshesAfterPowerOn(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := newStatusIndicationTransport()
-			transport.setStatus(qcom.DMSOperatingModeLowPower, true)
+			transport.setStatus(dms.OpModeLowPower, true)
 			backend := newStatusTestBackend(t, transport)
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
@@ -465,8 +468,8 @@ func TestWatchStatusRefreshesAfterPowerOn(t *testing.T) {
 				t.Fatalf("initial status = %+v, want normalized low power", first)
 			}
 
-			transport.setStatus(qcom.DMSOperatingModeOnline, true)
-			if err := transport.emitOperatingMode(ctx, qcom.DMSOperatingModeOnline); err != nil {
+			transport.setStatus(dms.OpModeOnline, true)
+			if err := transport.emitOperatingMode(ctx, dms.OpModeOnline); err != nil {
 				t.Fatalf("emitOperatingMode() error = %v", err)
 			}
 			second := receiveStatus(ctx, t, stream)
@@ -487,7 +490,7 @@ func TestWatchStatusQueriesPowerWhenWirelessIsEnabled(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := newStatusIndicationTransport()
-			transport.setStatus(qcom.DMSOperatingModeOnline, true)
+			transport.setStatus(dms.OpModeOnline, true)
 			transport.setHardwareRestricted(true)
 			backend := newStatusTestBackend(t, transport)
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -521,7 +524,7 @@ type systemInfoIndicationTransport struct {
 }
 
 func (t *systemInfoIndicationTransport) Indications(ctx context.Context, service qcom.ServiceType, _ uint8, message qcom.MessageID) (<-chan qcom.Indication, error) {
-	if service != qcom.ServiceNAS || message != qcom.MessageNASSysInfo {
+	if service != nas.Service || message != nas.MessageSysInfo {
 		return nil, errors.New("test: indication unavailable")
 	}
 	return t.events, nil
@@ -530,7 +533,7 @@ func (t *systemInfoIndicationTransport) Indications(ctx context.Context, service
 func TestWatchStatusRefreshesOnSystemInfo(t *testing.T) {
 	t.Run("registration changes without serving system indication", func(t *testing.T) {
 		transport := &systemInfoIndicationTransport{statusTransport: &statusTransport{}, events: make(chan qcom.Indication, 1)}
-		transport.setStatus(qcom.DMSOperatingModeOnline, true)
+		transport.setStatus(dms.OpModeOnline, true)
 		backend := newStatusTestBackend(t, transport)
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
@@ -539,8 +542,8 @@ func TestWatchStatusRefreshesOnSystemInfo(t *testing.T) {
 			t.Fatal(err)
 		}
 		initial := receiveStatus(ctx, t, stream)
-		transport.setStatus(qcom.DMSOperatingModeOnline, false)
-		transport.events <- qcom.Indication{Service: qcom.ServiceNAS, MessageID: qcom.MessageNASSysInfo}
+		transport.setStatus(dms.OpModeOnline, false)
+		transport.events <- qcom.Indication{Service: nas.Service, MessageID: nas.MessageSysInfo}
 		next := receiveStatus(ctx, t, stream)
 		if next.Registration == initial.Registration {
 			t.Fatalf("registration did not change: %+v", next)
@@ -551,53 +554,48 @@ func TestWatchStatusRefreshesOnSystemInfo(t *testing.T) {
 func TestPowerStateFromEvent(t *testing.T) {
 	tests := []struct {
 		name  string
-		event qcom.DMSEvent
+		event dms.EventReportIndication
 		want  PowerState
 		ok    bool
 	}{
 		{
 			name:  "operating mode",
-			event: qcom.DMSEvent{OperatingMode: qcom.DMSOperatingModeLowPower, OperatingModeKnown: true},
+			event: dms.EventReportIndication{OperatingMode: new(dms.OpModeLowPower)},
 			want:  PowerStateLow,
 			ok:    true,
 		},
 		{
 			name:  "wireless disabled",
-			event: qcom.DMSEvent{WirelessDisabled: true, WirelessDisabledKnown: true},
+			event: dms.EventReportIndication{WirelessDisableState: new(dms.WirelessDisableState(1))},
 			want:  PowerStateLow,
 			ok:    true,
 		},
 		{
 			name: "wireless disabled overrides online mode",
-			event: qcom.DMSEvent{
-				OperatingMode:         qcom.DMSOperatingModeOnline,
-				OperatingModeKnown:    true,
-				WirelessDisabled:      true,
-				WirelessDisabledKnown: true,
+			event: dms.EventReportIndication{
+				OperatingMode:        new(dms.OpModeOnline),
+				WirelessDisableState: new(dms.WirelessDisableState(1)),
 			},
 			want: PowerStateLow,
 			ok:   true,
 		},
 		{
 			name: "offline mode is preserved when wireless is disabled",
-			event: qcom.DMSEvent{
-				OperatingMode:         qcom.DMSOperatingModeOffline,
-				OperatingModeKnown:    true,
-				WirelessDisabled:      true,
-				WirelessDisabledKnown: true,
+			event: dms.EventReportIndication{
+				OperatingMode:        new(dms.OpModeOffline),
+				WirelessDisableState: new(dms.WirelessDisableState(1)),
 			},
 			want: PowerStateOff,
 			ok:   true,
 		},
 		{
 			name:  "wireless enabled requires operating mode query",
-			event: qcom.DMSEvent{WirelessDisabledKnown: true},
+			event: dms.EventReportIndication{WirelessDisableState: new(dms.WirelessDisableState(0))},
 		},
 		{
 			name: "unknown operating mode requires a query",
-			event: qcom.DMSEvent{
-				OperatingMode:      qcom.DMSOperatingModeFactoryTest,
-				OperatingModeKnown: true,
+			event: dms.EventReportIndication{
+				OperatingMode: new(dms.OpModeFactoryTestMode),
 			},
 		},
 		{name: "unrelated event", want: PowerStateUnknown},
@@ -641,10 +639,10 @@ func TestStatusIndicationsEmpty(t *testing.T) {
 		want        bool
 	}{
 		{name: "all unavailable", want: true},
-		{name: "power available", indications: statusIndications{power: make(chan qcom.DMSEvent)}},
+		{name: "power available", indications: statusIndications{power: make(chan dms.EventReportIndication)}},
 		{name: "card available", indications: statusIndications{card: make(chan qcom.CardStatus)}},
-		{name: "network available", indications: statusIndications{network: make(chan qcom.NASServingSystem)}},
-		{name: "signal available", indications: statusIndications{signal: make(chan qcom.NASSignalInfo)}},
+		{name: "network available", indications: statusIndications{network: make(chan nas.ServingSystemIndication)}},
+		{name: "signal available", indications: statusIndications{signal: make(chan nas.SigInfoIndication)}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

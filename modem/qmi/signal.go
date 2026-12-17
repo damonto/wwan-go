@@ -8,38 +8,56 @@ import (
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/nas"
 )
 
 func (b *Backend) Signal(ctx context.Context) (Signal, error) {
-	info, err := b.client.SignalInfo(ctx)
+	info, err := qcom.Call(ctx, b.client, &nas.GetSigInfoRequest{})
 	if isRadioUnavailable(err) {
 		return Signal{}, nil
 	}
 	if err != nil {
 		return Signal{}, err
 	}
-	return signalFromInfo(info), nil
+	return signalFromInfo(nas.SigInfoIndication{
+		GSMSigInfo: info.GSMSigInfo, WCDMASigInfo: info.WCDMASigInfo, UMTSRscp: info.UMTSRscp,
+		LTESigInfo: info.LTESigInfo, NR5GSigInfo: info.NR5GSigInfo, NR5GRSRQ: info.NR5GRSRQ,
+	}), nil
 }
 
-func signalFromInfo(info qcom.NASSignalInfo) Signal {
+func signalFromInfo(info nas.SigInfoIndication) Signal {
 	result := Signal{}
-	if info.GSMKnown {
-		result.Radios = append(result.Radios, RadioSignal{Technology: TechnologyGSM, RSSI: knownSignal(float64(info.GSM))})
+	if info.GSMSigInfo != nil {
+		result.Radios = append(result.Radios, RadioSignal{Technology: TechnologyGSM, RSSI: knownSignal(float64(*info.GSMSigInfo))})
 	}
-	if info.WCDMAKnown {
-		radio := RadioSignal{Technology: TechnologyUMTS, RSSI: knownSignal(float64(info.WCDMA.RSSI)), ECIO: knownSignal(float64(info.WCDMA.ECIO) / 2)}
-		if info.UMTSRSCPKnown {
-			radio.RSCP = knownSignal(float64(info.UMTSRSCP))
+	if info.WCDMASigInfo != nil {
+		radio := RadioSignal{
+			Technology: TechnologyUMTS,
+			RSSI:       knownSignal(float64(info.WCDMASigInfo.RSSI)),
+			ECIO:       knownSignal(float64(info.WCDMASigInfo.Ecio) / 2),
+		}
+		if info.UMTSRscp != nil {
+			radio.RSCP = knownSignal(float64(*info.UMTSRscp))
 		}
 		result.Radios = append(result.Radios, radio)
 	}
-	if info.LTEKnown {
-		result.Radios = append(result.Radios, RadioSignal{Technology: TechnologyLTE, RSSI: knownSignal(float64(info.LTE.RSSI)), RSRQ: knownSignal(float64(info.LTE.RSRQ)), RSRP: knownSignal(float64(info.LTE.RSRP)), SNR: knownSignal(float64(info.LTE.SNR) / 10)})
+	if info.LTESigInfo != nil {
+		result.Radios = append(result.Radios, RadioSignal{
+			Technology: TechnologyLTE,
+			RSSI:       knownSignal(float64(info.LTESigInfo.RSSI)),
+			RSRQ:       knownSignal(float64(info.LTESigInfo.RSRQ)),
+			RSRP:       knownSignal(float64(info.LTESigInfo.RSRP)),
+			SNR:        knownSignal(float64(info.LTESigInfo.Snr) / 10),
+		})
 	}
-	if info.NR5GKnown {
-		radio := RadioSignal{Technology: TechnologyNR5GNSA | TechnologyNR5GSA, RSRP: knownSignal(float64(info.NR5G.RSRP)), SNR: knownSignal(float64(info.NR5G.SNR) / 10)}
-		if info.NR5GRSRQKnown {
-			radio.RSRQ = knownSignal(float64(info.NR5GRSRQ))
+	if info.NR5GSigInfo != nil {
+		radio := RadioSignal{
+			Technology: TechnologyNR5GNSA | TechnologyNR5GSA,
+			RSRP:       knownSignal(float64(info.NR5GSigInfo.RSRP)),
+			SNR:        knownSignal(float64(info.NR5GSigInfo.Snr) / 10),
+		}
+		if info.NR5GRSRQ != nil {
+			radio.RSRQ = knownSignal(float64(*info.NR5GRSRQ))
 		}
 		result.Radios = append(result.Radios, radio)
 	}
@@ -63,14 +81,11 @@ func (b *Backend) SetSignalThresholds(ctx context.Context, thresholds SignalThre
 		return fmt.Errorf("setting signal thresholds: RSSI delta %d dB is too large", deltaDB)
 	}
 	delta := uint16(deltaDB * 10)
-	config := qcom.NASSignalThresholdConfig2{
-		LTERSSI:    qcom.NASScaledSignalConfig{Delta: &delta},
-		NR5GRSRP:   qcom.NASScaledSignalConfig{Delta: &delta},
-		WCDMARSCP:  qcom.NASScaledSignalConfig{Delta: &delta},
-		LTEReport:  lteReport,
-		NR5GReport: nr5gReport,
+	config := nas.ConfigSigInfo2Request{
+		LTERSSIDelta: &delta, NR5GRSRPDelta: &delta, WCDMARscpDelta: &delta,
+		LTESigRptConfig: lteReport, NR5GSigRptConfig: nr5gReport,
 	}
-	if err := b.client.ConfigureSignalInfo2(ctx, config); err == nil {
+	if _, err := qcom.Call(ctx, b.client, &config); err == nil {
 		return nil
 	} else if !isSignalV2Unsupported(err) {
 		return err
@@ -80,13 +95,13 @@ func (b *Backend) SetSignalThresholds(ctx context.Context, thresholds SignalThre
 	for value := int32(-110); value <= -30 && len(legacy) < cap(legacy); value += int32(deltaDB) {
 		legacy = append(legacy, int8(value))
 	}
-	if err := b.client.ConfigureSignalInfo(ctx, qcom.NASSignalThresholdConfig{RSSI: legacy, LTEReport: lteReport}); err != nil {
+	if _, err := qcom.Call(ctx, b.client, &nas.ConfigSigInfoRequest{RSSIThresholdList: &legacy, LTESigRptConfig: lteReport}); err != nil {
 		return err
 	}
 	return nil
 }
 
-func signalReportConfigs(interval time.Duration) (*qcom.NASLTESignalReportConfig, *qcom.NASNR5GSignalReportConfig, error) {
+func signalReportConfigs(interval time.Duration) (*nas.LTESigRptConfigType, *nas.NR5GSigRptConfigType, error) {
 	if interval == 0 {
 		return nil, nil, nil
 	}
@@ -98,8 +113,8 @@ func signalReportConfigs(interval time.Duration) (*qcom.NASLTESignalReportConfig
 	}
 
 	seconds := uint8((interval + time.Second - 1) / time.Second)
-	lte := &qcom.NASLTESignalReportConfig{Rate: qcom.NASLTESignalReportRate(seconds)}
-	nr5g := &qcom.NASNR5GSignalReportConfig{Rate: qcom.NASNR5GSignalReportRate(seconds)}
+	lte := &nas.LTESigRptConfigType{RptRate: nas.LTESigRptRateEnumType(seconds)}
+	nr5g := &nas.NR5GSigRptConfigType{RptRate: nas.NR5GCommonRSSIReportingRateEnumType(seconds)}
 	return lte, nr5g, nil
 }
 

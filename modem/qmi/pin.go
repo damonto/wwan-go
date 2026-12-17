@@ -6,6 +6,7 @@ import (
 
 	"github.com/damonto/wwan-go/modem/contract"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
 )
 
 // primarySIMApplication uses the provisioning session, not array order.
@@ -15,11 +16,11 @@ func primarySIMApplication(status qcom.CardStatus) (qcom.Card, qcom.CardApplicat
 		return qcom.Card{}, qcom.CardApplication{}, false
 	}
 	card := status.Cards[cardIndex]
-	if card.State != qcom.CardStatePresent || appIndex >= len(card.Applications) {
+	if card.State != uim.CardStatePresent || appIndex >= len(card.Applications) {
 		return card, qcom.CardApplication{}, false
 	}
 	app := card.Applications[appIndex]
-	return card, app, app.Type == qcom.ApplicationTypeSIM || app.Type == qcom.ApplicationTypeUSIM
+	return card, app, app.Type == uim.AppTypeSIM || app.Type == uim.AppTypeUSIM
 }
 
 func simPINStatus(status qcom.CardStatus) contract.SIMPINStatus {
@@ -35,30 +36,30 @@ func simPINStatus(status qcom.CardStatus) contract.SIMPINStatus {
 	}
 	result.PINRetries, result.PUKRetries = uint32(pin), uint32(puk)
 	switch state {
-	case qcom.PINStateEnabledNotVerified:
+	case uim.PINStateEnabledNotVerified:
 		result.Lock = contract.SIMLockPIN
-	case qcom.PINStateEnabledVerified, qcom.PINStateDisabled:
+	case uim.PINStateEnabledVerified, uim.PINStateDisabled:
 		result.Lock = contract.SIMLockNone
-	case qcom.PINStateBlocked:
+	case uim.PINStateBlocked:
 		result.Lock = contract.SIMLockPUK
-	case qcom.PINStatePermanentlyBlocked:
+	case uim.PINStatePermanentlyBlocked:
 		result.Lock = contract.SIMLockBlocked
 	default:
 		// Application state can identify a lock before the PIN descriptor is ready.
 		switch app.State {
-		case qcom.ApplicationStatePIN1OrUPINRequired:
+		case uim.AppStatePIN1OrUpinReq:
 			result.Lock = contract.SIMLockPIN
-		case qcom.ApplicationStatePUK1OrUPINRequired:
+		case uim.AppStatePUK1OrPUKReq:
 			result.Lock = contract.SIMLockPUK
-		case qcom.ApplicationStatePIN1Blocked:
+		case uim.AppStatePIN1PermBlocked:
 			result.Lock = contract.SIMLockBlocked
 		}
 	}
-	if state >= qcom.PINStateEnabledNotVerified && state <= qcom.PINStatePermanentlyBlocked {
-		result.EnabledKnown, result.Enabled = true, state != qcom.PINStateDisabled
+	if state >= uim.PINStateEnabledNotVerified && state <= uim.PINStatePermanentlyBlocked {
+		result.EnabledKnown, result.Enabled = true, state != uim.PINStateDisabled
 		result.PINRetriesKnown, result.PUKRetriesKnown = true, true
 	}
-	if (result.Lock == contract.SIMLockNone || result.Lock == contract.SIMLockUnknown) && app.State == qcom.ApplicationStateCheckPersonalization {
+	if (result.Lock == contract.SIMLockNone || result.Lock == contract.SIMLockUnknown) && app.State == uim.AppStatePersonCheckReq {
 		result.Lock = contract.SIMLockOther
 	}
 	return result
@@ -76,7 +77,7 @@ func (b *Backend) SIMPINStatus(ctx context.Context) (contract.SIMPINStatus, erro
 	return simPINStatus(status), nil
 }
 
-func (b *Backend) simPINID(ctx context.Context) (qcom.PINID, error) {
+func (b *Backend) simPINID(ctx context.Context) (uim.PINID, error) {
 	status, err := b.client.CardStatus(ctx)
 	if err != nil {
 		return 0, err
@@ -86,9 +87,9 @@ func (b *Backend) simPINID(ctx context.Context) (qcom.PINID, error) {
 		return 0, contract.ErrNotSupported
 	}
 	if app.UPINReplacesPIN1 != 0 {
-		return qcom.PINIDUniversal, nil
+		return uim.PINIDUniversal, nil
 	}
-	return qcom.PINIDPIN1, nil
+	return uim.PINIDPIN1, nil
 }
 
 func pinOperationError(result qcom.PINOperationResult, err error) error {
@@ -119,7 +120,10 @@ func (b *Backend) SendPIN(ctx context.Context, pin string) error {
 	if err != nil {
 		return err
 	}
-	result, err := b.client.VerifyPIN(ctx, qcom.PINVerifyRequest{Session: qcom.SessionPrimaryGWProvisioning, ID: id, PIN: pin})
+	result, err := b.client.VerifyPIN(ctx, uim.VerifyPINRequest{
+		SessionInformation: uim.SessionInformationType{SessionType: uim.SessionTypePrimaryGW},
+		VerifyPIN:          uim.VerifyPINType{PINID: id, PINValue: []byte(pin)},
+	})
 	return pinOperationError(result, err)
 }
 
@@ -128,7 +132,14 @@ func (b *Backend) SendPUK(ctx context.Context, puk, newPIN string) error {
 	if err != nil {
 		return err
 	}
-	result, err := b.client.UnblockPIN(ctx, qcom.PINUnblockRequest{Session: qcom.SessionPrimaryGWProvisioning, ID: id, PUK: puk, NewPIN: newPIN})
+	result, err := b.client.UnblockPIN(ctx, uim.UnblockPINRequest{
+		SessionInformation: uim.SessionInformationType{SessionType: uim.SessionTypePrimaryGW},
+		UnblockPIN: uim.UnblockPINType{
+			PINID:       id,
+			PUKValue:    []byte(puk),
+			NewPINValue: []byte(newPIN),
+		},
+	})
 	return pinOperationError(result, err)
 }
 
@@ -137,7 +148,18 @@ func (b *Backend) EnablePIN(ctx context.Context, pin string, enabled bool) error
 	if err != nil {
 		return err
 	}
-	result, err := b.client.SetPINProtection(ctx, qcom.PINProtectionRequest{Session: qcom.SessionPrimaryGWProvisioning, ID: id, PIN: pin, Enable: enabled})
+	operation := uim.PINOperationDisable
+	if enabled {
+		operation = uim.PINOperationEnable
+	}
+	result, err := b.client.SetPINProtection(ctx, uim.SetPINProtectionRequest{
+		SessionInformation: uim.SessionInformationType{SessionType: uim.SessionTypePrimaryGW},
+		SetPINProtection: uim.SetPINProtectionType{
+			PINID:        id,
+			PINOperation: operation,
+			PINValue:     []byte(pin),
+		},
+	})
 	return pinOperationError(result, err)
 }
 
@@ -146,6 +168,13 @@ func (b *Backend) ChangePIN(ctx context.Context, oldPIN, newPIN string) error {
 	if err != nil {
 		return err
 	}
-	result, err := b.client.ChangePIN(ctx, qcom.PINChangeRequest{Session: qcom.SessionPrimaryGWProvisioning, ID: id, OldPIN: oldPIN, NewPIN: newPIN})
+	result, err := b.client.ChangePIN(ctx, uim.ChangePINRequest{
+		SessionInformation: uim.SessionInformationType{SessionType: uim.SessionTypePrimaryGW},
+		ChangePIN: uim.ChangePINType{
+			PINID:       id,
+			OldPINValue: []byte(oldPIN),
+			NewPINValue: []byte(newPIN),
+		},
+	})
 	return pinOperationError(result, err)
 }

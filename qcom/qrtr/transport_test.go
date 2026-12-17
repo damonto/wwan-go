@@ -11,6 +11,10 @@ import (
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/cat2"
+	"github.com/damonto/wwan-go/qcom/idl/ctl"
+	"github.com/damonto/wwan-go/qcom/idl/nas"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
 
@@ -23,7 +27,7 @@ func TestResponseImplementsStandardInterfaces(t *testing.T) {
 func TestMarshalRequest(t *testing.T) {
 	req := qcom.Request{
 		TransactionID: 3,
-		MessageID:     qcom.MessageReadTransparent,
+		MessageID:     uim.MessageReadTransparent,
 		TLVs: tlv.TLVs{
 			tlv.Bytes(0x01, []byte{0x06, 0x00}),
 			tlv.Bytes(0x02, []byte{0x07, 0x6F, 0x00}),
@@ -48,7 +52,7 @@ func TestMarshalRequest(t *testing.T) {
 func TestMarshalRequestReturnsTLVError(t *testing.T) {
 	req := qcom.Request{
 		TransactionID: 3,
-		MessageID:     qcom.MessageReadTransparent,
+		MessageID:     uim.MessageReadTransparent,
 		TLVs:          tlv.TLVs{{Type: 0x01, Len: 2, Value: []byte{0x01}}},
 	}
 
@@ -66,7 +70,7 @@ func TestMarshalRequestRejectsZeroTransactionID(t *testing.T) {
 			name: "zero transaction",
 			req: qcom.Request{
 				TransactionID: 0,
-				MessageID:     qcom.MessageReadTransparent,
+				MessageID:     uim.MessageReadTransparent,
 			},
 		},
 	}
@@ -91,8 +95,8 @@ func TestResponseUnmarshalBinary(t *testing.T) {
 	if err := wire.UnmarshalBinary(frame); err != nil {
 		t.Fatalf("UnmarshalBinary() error = %v", err)
 	}
-	resp := wire.qcomResponse(qcom.ServiceUIM)
-	if resp.TransactionID != 3 || resp.MessageID != qcom.MessageReadTransparent {
+	resp := wire.qcomResponse(uim.Service)
+	if resp.TransactionID != 3 || resp.MessageID != uim.MessageReadTransparent {
 		t.Fatalf("UnmarshalBinary() = %+v", resp)
 	}
 	if err := qcom.ResultError(resp.TLVs); err != nil {
@@ -120,7 +124,7 @@ func TestTransportDispatchesIndications(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	indications, err := transport.Indications(ctx, qcom.ServiceUIM, 0, qcom.MessageSlotStatus)
+	indications, err := transport.Indications(ctx, uim.Service, 0, uim.MessageSlotStatusChange)
 	if err != nil {
 		t.Fatalf("Indications() error = %v", err)
 	}
@@ -128,9 +132,9 @@ func TestTransportDispatchesIndications(t *testing.T) {
 	errs := make(chan error, 1)
 	go func() {
 		_, err := transport.Do(context.Background(), qcom.Request{
-			Service:       qcom.ServiceUIM,
+			Service:       uim.Service,
 			TransactionID: 3,
-			MessageID:     qcom.MessageReadTransparent,
+			MessageID:     uim.MessageReadTransparent,
 			Timeout:       time.Second,
 		})
 		errs <- err
@@ -151,7 +155,7 @@ func TestTransportDispatchesIndications(t *testing.T) {
 
 	select {
 	case ind := <-indications:
-		if ind.Service != qcom.ServiceUIM || ind.MessageID != qcom.MessageSlotStatus {
+		if ind.Service != uim.Service || ind.MessageID != uim.MessageSlotStatusChange {
 			t.Fatalf("indication = %+v, want slot status", ind)
 		}
 	case <-time.After(time.Second):
@@ -176,9 +180,9 @@ func TestTransportCancelsBlockedWrite(t *testing.T) {
 			result := make(chan error, 1)
 			go func() {
 				_, err := transport.Do(ctx, qcom.Request{
-					Service:       qcom.ServiceUIM,
+					Service:       uim.Service,
 					TransactionID: 3,
-					MessageID:     qcom.MessageReadTransparent,
+					MessageID:     uim.MessageReadTransparent,
 					Timeout:       time.Minute,
 				})
 				result <- err
@@ -221,9 +225,9 @@ func TestTransportPreservesWriteFailureDuringCancellation(t *testing.T) {
 			result := make(chan error, 1)
 			go func() {
 				_, err := transport.Do(ctx, qcom.Request{
-					Service:       qcom.ServiceUIM,
+					Service:       uim.Service,
 					TransactionID: 3,
-					MessageID:     qcom.MessageReadTransparent,
+					MessageID:     uim.MessageReadTransparent,
 					Timeout:       time.Minute,
 				})
 				result <- err
@@ -250,9 +254,9 @@ func TestTransportPreservesWriteFailureDuringCancellation(t *testing.T) {
 			}
 
 			_, nextErr := transport.Do(t.Context(), qcom.Request{
-				Service:       qcom.ServiceUIM,
+				Service:       uim.Service,
 				TransactionID: 4,
-				MessageID:     qcom.MessageGetCardStatus,
+				MessageID:     uim.MessageGetCardStatus,
 			})
 			if !errors.Is(nextErr, tt.err) {
 				t.Fatalf("second Do() error = %v, want terminal %v", nextErr, tt.err)
@@ -278,26 +282,26 @@ func TestTransportReturnsResponseClaimedAtCancellation(t *testing.T) {
 				conn.onWrite = func() {
 					cancel()
 					transport.mu.Lock()
-					endpoint := transport.services[qcom.ServiceUIM]
+					endpoint := transport.services[uim.Service]
 					transport.mu.Unlock()
 					endpoint.deliverResponse(qcom.Response{
-						Service:       qcom.ServiceUIM,
+						Service:       uim.Service,
 						TransactionID: 3,
-						MessageID:     qcom.MessageReadTransparent,
+						MessageID:     uim.MessageReadTransparent,
 					})
 				}
 
 				resp, err := transport.Do(ctx, qcom.Request{
-					Service:       qcom.ServiceUIM,
+					Service:       uim.Service,
 					TransactionID: 3,
-					MessageID:     qcom.MessageReadTransparent,
+					MessageID:     uim.MessageReadTransparent,
 					Timeout:       time.Minute,
 				})
 				if err != nil {
 					t.Fatalf("Do() error = %v, want claimed response", err)
 				}
-				if resp.MessageID != qcom.MessageReadTransparent {
-					t.Fatalf("response MessageID = 0x%04X, want 0x%04X", resp.MessageID, qcom.MessageReadTransparent)
+				if resp.MessageID != uim.MessageReadTransparent {
+					t.Fatalf("response MessageID = 0x%04X, want 0x%04X", resp.MessageID, uim.MessageReadTransparent)
 				}
 				if err := transport.Close(); err != nil {
 					t.Fatalf("Close() error = %v", err)
@@ -311,9 +315,9 @@ func TestTransportRejectsWrongService(t *testing.T) {
 	transport := New(&deadlinePacketConn{})
 
 	_, err := transport.Do(context.Background(), qcom.Request{
-		Service:       qcom.ServiceControl,
+		Service:       ctl.Service,
 		TransactionID: 1,
-		MessageID:     qcom.MessageGetVersionInfo,
+		MessageID:     ctl.MessageGetVersionInfo,
 	})
 	if err == nil {
 		t.Fatal("Do() error = nil, want service mismatch")
@@ -323,7 +327,7 @@ func TestTransportRejectsWrongService(t *testing.T) {
 func TestTransportRejectsWrongIndicationService(t *testing.T) {
 	transport := New(&deadlinePacketConn{})
 
-	_, err := transport.Indications(context.Background(), qcom.ServiceCAT2, 0, qcom.MessageSendEnvelope)
+	_, err := transport.Indications(context.Background(), cat2.Service, 0, cat2.MessageSendEnvelopeCmd)
 	if err == nil {
 		t.Fatal("Indications() error = nil, want service mismatch")
 	}
@@ -341,9 +345,9 @@ func TestTransportRequiresWriteDeadlineSupport(t *testing.T) {
 			transport := New(readDeadlineOnlyPacketConn{})
 			defer transport.Close()
 			_, err := transport.Do(t.Context(), qcom.Request{
-				Service:       qcom.ServiceUIM,
+				Service:       uim.Service,
 				TransactionID: 1,
-				MessageID:     qcom.MessageGetCardStatus,
+				MessageID:     uim.MessageGetCardStatus,
 			})
 			if err == nil {
 				t.Fatal("Do() error = nil, want missing write deadline support")
@@ -367,9 +371,9 @@ func TestTransportEOFPreservesCause(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := New(tt.conn)
 			_, err := transport.Do(context.Background(), qcom.Request{
-				Service:       qcom.ServiceUIM,
+				Service:       uim.Service,
 				TransactionID: 1,
-				MessageID:     qcom.MessageGetCardStatus,
+				MessageID:     uim.MessageGetCardStatus,
 			})
 			if !errors.Is(err, io.EOF) {
 				t.Fatalf("Do() error = %v, want io.EOF", err)
@@ -380,37 +384,37 @@ func TestTransportEOFPreservesCause(t *testing.T) {
 
 func TestTransportUsesBoundServiceInResponses(t *testing.T) {
 	frame := []byte{
-		0x02, 0x03, 0x00, byte(qcom.MessageSendEnvelope), byte(qcom.MessageSendEnvelope >> 8), 0x07, 0x00,
+		0x02, 0x03, 0x00, byte(cat2.MessageSendEnvelopeCmd), byte(cat2.MessageSendEnvelopeCmd >> 8), 0x07, 0x00,
 		0x02, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,
 	}
-	transport := newTransport(&deadlinePacketConn{frames: [][]byte{frame}}, qcom.ServiceCAT2)
+	transport := newTransport(&deadlinePacketConn{frames: [][]byte{frame}}, cat2.Service)
 
 	resp, err := transport.Do(context.Background(), qcom.Request{
-		Service:       qcom.ServiceCAT2,
+		Service:       cat2.Service,
 		TransactionID: 3,
-		MessageID:     qcom.MessageSendEnvelope,
+		MessageID:     cat2.MessageSendEnvelopeCmd,
 		Timeout:       time.Second,
 	})
 	if err != nil {
 		t.Fatalf("Do() error = %v", err)
 	}
-	if resp.Service != qcom.ServiceCAT2 {
-		t.Fatalf("response service = %#x, want %#x", resp.Service, qcom.ServiceCAT2)
+	if resp.Service != cat2.Service {
+		t.Fatalf("response service = %#x, want %#x", resp.Service, cat2.Service)
 	}
 }
 
 func TestTransportCanUnsubscribeWhileDeliveringIndication(t *testing.T) {
 	transport := New(&deadlinePacketConn{})
 	transport.mu.Lock()
-	endpoint := transport.services[qcom.ServiceUIM]
+	endpoint := transport.services[uim.Service]
 	transport.mu.Unlock()
 	ind := qcom.Indication{
-		Service:   qcom.ServiceUIM,
-		MessageID: qcom.MessageSlotStatus,
+		Service:   uim.Service,
+		MessageID: uim.MessageSlotStatusChange,
 	}
 
 	for range 1000 {
-		sub := newSubscription(context.Background(), qcom.MessageSlotStatus)
+		sub := newSubscription(context.Background(), uim.MessageSlotStatusChange)
 		endpoint.mu.Lock()
 		endpoint.nextSub++
 		id := endpoint.nextSub
@@ -448,19 +452,19 @@ func TestTransportQueuesSlowSubscriberIndications(t *testing.T) {
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			indications, err := transport.Indications(ctx, qcom.ServiceUIM, 0, qcom.MessageSlotStatus)
+			indications, err := transport.Indications(ctx, uim.Service, 0, uim.MessageSlotStatusChange)
 			if err != nil {
 				t.Fatalf("Indications() error = %v", err)
 			}
 
 			transport.mu.Lock()
-			endpoint := transport.services[qcom.ServiceUIM]
+			endpoint := transport.services[uim.Service]
 			transport.mu.Unlock()
 			for i := range tt.count {
 				endpoint.deliverIndication(qcom.Indication{
-					Service:       qcom.ServiceUIM,
+					Service:       uim.Service,
 					TransactionID: uint16(i + 1),
-					MessageID:     qcom.MessageSlotStatus,
+					MessageID:     uim.MessageSlotStatusChange,
 				})
 			}
 
@@ -698,5 +702,117 @@ func (c *asyncPacketConn) waitWrites(tb testing.TB, want int) {
 		case <-deadline:
 			tb.Fatalf("writes = %d, want at least %d", got, want)
 		}
+	}
+}
+
+type removedConn struct{ *asyncPacketConn }
+
+func (c removedConn) Read(b []byte) (int, error) {
+	n, err := c.asyncPacketConn.Read(b)
+	if err == nil && n == 0 {
+		return 0, ErrServiceRemoved
+	}
+	return n, err
+}
+
+func TestServiceRemovalAndRediscovery(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	old := removedConn{newAsyncPacketConn()}
+	fresh := newAsyncPacketConn()
+	d := &fakeDialer{conn: fresh}
+	tr := newDialingTransport(d, nas.Service, old)
+	defer tr.Close()
+	sub, err := tr.Indications(ctx, nas.Service, 0, 0x20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := qcom.Request{Service: nas.Service, TransactionID: 1, MessageID: 0x20}
+	done := make(chan error, 1)
+	go func() { _, err := tr.Do(ctx, req); done <- err }()
+	old.waitWrites(t, 1)
+	old.frames <- nil
+	if err := <-done; !errors.Is(err, ErrServiceRemoved) {
+		t.Fatalf("pending call got %v", err)
+	}
+	select {
+	case _, open := <-sub:
+		if open {
+			t.Fatal("subscription remained active")
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if len(d.dialedServices()) != 0 {
+		t.Fatal("replayed pending call")
+	}
+	go func() { _, err := tr.Do(ctx, req); done <- err }()
+	fresh.waitWrites(t, 1)
+	fresh.frames <- []byte{2, 1, 0, 0x20, 0, 0, 0}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if calls := d.dialedServices(); len(calls) != 1 || calls[0] != nas.Service {
+		t.Fatalf("dialed %v", calls)
+	}
+}
+
+// Removing the socket must not cause cleanup to dial its replacement.
+func TestWatchStopsOnServiceRemoval(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	old := removedConn{newAsyncPacketConn()}
+	fresh := newAsyncPacketConn()
+	d := &fakeDialer{conn: fresh}
+	client, err := qcom.NewClient(newDialingTransport(d, nas.Service, old))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	start := func(conn *asyncPacketConn, txn byte) <-chan nas.SigInfoIndication {
+		t.Helper()
+		go func() {
+			select {
+			case <-conn.writeSignals:
+				conn.frames <- []byte{2, txn, 0, nas.MessageIndicationRegister, 0, 7, 0, 2, 4, 0, 0, 0, 0, 0}
+			case <-ctx.Done():
+			}
+		}()
+		events, err := client.NASWatchSignalInfo(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return events
+	}
+	first := start(old.asyncPacketConn, 1)
+	old.frames <- nil
+	select {
+	case _, ok := <-first:
+		if ok {
+			t.Fatal("unexpected event")
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if len(d.dialedServices()) != 0 {
+		t.Fatal("cleanup rediscovered a removed service")
+	}
+	second := start(fresh, 2)
+	fresh.frames <- []byte{4, 0, 0, nas.MessageSigInfo, 0, 0, 0}
+	select {
+	case _, ok := <-second:
+		if !ok {
+			t.Fatal("replacement stream closed")
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-second:
+	case <-ctx.Done():
+		t.Fatal("close did not stop watch")
 	}
 }

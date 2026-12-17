@@ -13,17 +13,21 @@ import (
 	"testing"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/common"
+	"github.com/damonto/wwan-go/qcom/idl/dpm"
+	"github.com/damonto/wwan-go/qcom/idl/wda"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
 
 func TestIPADPMConfig(t *testing.T) {
-	endpoint := qcom.DataEndpoint{Type: qcom.DataEndpointEmbedded, InterfaceID: 1}
+	endpoint := wds.DataEpIDType{EpType: common.DataEpTypeEmbedded, IfaceID: 1}
 	tests := []struct {
 		name   string
 		tx     string
 		rx     string
 		wantOK bool
-		want   qcom.DPMHardwareDataPort
+		want   dpm.HardwareAcclPortDetails
 	}{
 		{name: "missing endpoint IDs"},
 		{name: "zero endpoint ID", tx: "0\n", rx: "22\n"},
@@ -33,10 +37,8 @@ func TestIPADPMConfig(t *testing.T) {
 			tx:     "11\n",
 			rx:     "22\n",
 			wantOK: true,
-			want: qcom.DPMHardwareDataPort{
-				Endpoint:     endpoint,
-				ConsumerPipe: 11,
-				ProducerPipe: 22,
+			want: dpm.HardwareAcclPortDetails{
+				EpID: dpm.DataEpIDType{EpType: endpoint.EpType, IfaceID: endpoint.IfaceID}, HardwareEpPair: dpm.EpPairType{ConsumerPipeNum: 11, ProducerPipeNum: 22},
 			},
 		},
 	}
@@ -54,8 +56,8 @@ func TestIPADPMConfig(t *testing.T) {
 			if !tt.wantOK {
 				return
 			}
-			if len(config.HardwareDataPorts) != 1 || !reflect.DeepEqual(config.HardwareDataPorts[0], tt.want) {
-				t.Fatalf("HardwareDataPorts = %#v, want %#v", config.HardwareDataPorts, []qcom.DPMHardwareDataPort{tt.want})
+			if len((*config.HardwareDataPortList)) != 1 || !reflect.DeepEqual((*config.HardwareDataPortList)[0], tt.want) {
+				t.Fatalf("HardwareDataPorts = %#v, want %#v", (*config.HardwareDataPortList), []dpm.HardwareAcclPortDetails{tt.want})
 			}
 		})
 	}
@@ -102,41 +104,41 @@ func TestIPARMNetFlags(t *testing.T) {
 }
 
 func TestIPAWDADataFormatConfig(t *testing.T) {
-	endpoint := qcom.DataEndpoint{Type: qcom.DataEndpointEmbedded, InterfaceID: 1}
+	endpoint := wds.DataEpIDType{EpType: common.DataEpTypeEmbedded, IfaceID: 1}
 	tests := []struct {
 		name         string
-		protocol     qcom.WDAAggregationProtocol
+		protocol     wda.UlDataAggProtocol
 		useEndpoint  bool
 		wantEndpoint bool
 	}{
-		{name: "QMAPv5", protocol: qcom.WDAAggregationQMAPv5},
-		{name: "QMAPv4 with endpoint", protocol: qcom.WDAAggregationQMAPv4, useEndpoint: true, wantEndpoint: true},
-		{name: "QMAP", protocol: qcom.WDAAggregationQMAP},
+		{name: "QMAPv5", protocol: wda.UlDataAggQmapV5Enabled},
+		{name: "QMAPv4 with endpoint", protocol: wda.UlDataAggQmapV4Enabled, useEndpoint: true, wantEndpoint: true},
+		{name: "QMAP", protocol: wda.UlDataAggQmapEnabled},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			config := ipaWDADataFormatConfig(endpoint, tt.protocol, tt.useEndpoint)
-			if config.LinkLayerProtocol == nil || *config.LinkLayerProtocol != qcom.WDALinkLayerRawIP {
-				t.Errorf("LinkLayerProtocol = %#v, want raw IP", config.LinkLayerProtocol)
+			if config.LinkProt == nil || *config.LinkProt != wda.LinkLayerIPMode {
+				t.Errorf("LinkLayerProtocol = %#v, want raw IP", config.LinkProt)
 			}
-			if config.UplinkAggregation == nil || *config.UplinkAggregation != tt.protocol {
-				t.Errorf("UplinkAggregation = %#v, want %d", config.UplinkAggregation, tt.protocol)
+			if config.UlDataAggregationProtocol == nil || *config.UlDataAggregationProtocol != tt.protocol {
+				t.Errorf("UplinkAggregation = %#v, want %d", config.UlDataAggregationProtocol, tt.protocol)
 			}
-			if config.DownlinkAggregation == nil || *config.DownlinkAggregation != tt.protocol {
-				t.Errorf("DownlinkAggregation = %#v, want %d", config.DownlinkAggregation, tt.protocol)
+			if config.DlDataAggregationProtocol == nil || *config.DlDataAggregationProtocol != wda.DlDataAggProtocol(tt.protocol) {
+				t.Errorf("DownlinkAggregation = %#v, want %d", config.DlDataAggregationProtocol, tt.protocol)
 			}
-			if config.DownlinkMaxDatagrams == nil || *config.DownlinkMaxDatagrams != ipaDownlinkMaxDatagrams {
-				t.Errorf("DownlinkMaxDatagrams = %#v, want %d", config.DownlinkMaxDatagrams, ipaDownlinkMaxDatagrams)
+			if config.DlDataAggregationMaxDatagrams == nil || *config.DlDataAggregationMaxDatagrams != ipaDownlinkMaxDatagrams {
+				t.Errorf("DownlinkMaxDatagrams = %#v, want %d", config.DlDataAggregationMaxDatagrams, ipaDownlinkMaxDatagrams)
 			}
-			if config.DownlinkMaxSize == nil || *config.DownlinkMaxSize != ipaDownlinkMaxSize {
-				t.Errorf("DownlinkMaxSize = %#v, want %d", config.DownlinkMaxSize, ipaDownlinkMaxSize)
+			if config.DlDataAggregationMaxSize == nil || *config.DlDataAggregationMaxSize != ipaDownlinkMaxSize {
+				t.Errorf("DownlinkMaxSize = %#v, want %d", config.DlDataAggregationMaxSize, ipaDownlinkMaxSize)
 			}
-			if (config.Endpoint != nil) != tt.wantEndpoint {
-				t.Fatalf("Endpoint present = %v, want %v", config.Endpoint != nil, tt.wantEndpoint)
+			if (config.EpID != nil) != tt.wantEndpoint {
+				t.Fatalf("Endpoint present = %v, want %v", config.EpID != nil, tt.wantEndpoint)
 			}
-			if config.Endpoint != nil && *config.Endpoint != endpoint {
-				t.Errorf("Endpoint = %#v, want %#v", *config.Endpoint, endpoint)
+			if config.EpID != nil && *config.EpID != (wda.DataEpIDType{EpType: endpoint.EpType, IfaceID: endpoint.IfaceID}) {
+				t.Errorf("Endpoint = %#v, want %#v", *config.EpID, endpoint)
 			}
 		})
 	}
@@ -146,65 +148,65 @@ func TestConfigureIPAWDA(t *testing.T) {
 	errUnsupported := errors.New("aggregation is unsupported")
 	tests := []struct {
 		name             string
-		current          qcom.WDAAggregationProtocol
-		setErrors        map[qcom.WDAAggregationProtocol]error
+		current          wda.UlDataAggProtocol
+		setErrors        map[wda.UlDataAggProtocol]error
 		requireEndpoint  bool
-		wantSets         []qcom.WDAAggregationProtocol
+		wantSets         []wda.UlDataAggProtocol
 		wantGets         []bool
 		wantSetEndpoints []bool
 		wantErr          bool
 	}{
-		{name: "keeps QMAPv5", current: qcom.WDAAggregationQMAPv5, wantGets: []bool{false}},
+		{name: "keeps QMAPv5", current: wda.UlDataAggQmapV5Enabled, wantGets: []bool{false}},
 		{
 			name:             "upgrades QMAPv4",
-			current:          qcom.WDAAggregationQMAPv4,
-			wantSets:         []qcom.WDAAggregationProtocol{qcom.WDAAggregationQMAPv5},
+			current:          wda.UlDataAggQmapV4Enabled,
+			wantSets:         []wda.UlDataAggProtocol{wda.UlDataAggQmapV5Enabled},
 			wantGets:         []bool{false},
 			wantSetEndpoints: []bool{false},
 		},
 		{
 			name:             "requeries QMAPv4 after QMAPv5 error",
-			current:          qcom.WDAAggregationQMAPv4,
-			setErrors:        map[qcom.WDAAggregationProtocol]error{qcom.WDAAggregationQMAPv5: errUnsupported},
-			wantSets:         []qcom.WDAAggregationProtocol{qcom.WDAAggregationQMAPv5},
+			current:          wda.UlDataAggQmapV4Enabled,
+			setErrors:        map[wda.UlDataAggProtocol]error{wda.UlDataAggQmapV5Enabled: errUnsupported},
+			wantSets:         []wda.UlDataAggProtocol{wda.UlDataAggQmapV5Enabled},
 			wantGets:         []bool{false, false},
 			wantSetEndpoints: []bool{false},
 		},
 		{
 			name:    "falls back to QMAP",
-			current: qcom.WDAAggregationDisabled,
-			setErrors: map[qcom.WDAAggregationProtocol]error{
-				qcom.WDAAggregationQMAPv5: errUnsupported,
-				qcom.WDAAggregationQMAPv4: errUnsupported,
+			current: wda.UlDataAggDisabled,
+			setErrors: map[wda.UlDataAggProtocol]error{
+				wda.UlDataAggQmapV5Enabled: errUnsupported,
+				wda.UlDataAggQmapV4Enabled: errUnsupported,
 			},
-			wantSets: []qcom.WDAAggregationProtocol{
-				qcom.WDAAggregationQMAPv5,
-				qcom.WDAAggregationQMAPv4,
-				qcom.WDAAggregationQMAP,
+			wantSets: []wda.UlDataAggProtocol{
+				wda.UlDataAggQmapV5Enabled,
+				wda.UlDataAggQmapV4Enabled,
+				wda.UlDataAggQmapEnabled,
 			},
 			wantGets:         []bool{false, false, false},
 			wantSetEndpoints: []bool{false, false, false},
 		},
 		{
 			name:             "retries with endpoint when required",
-			current:          qcom.WDAAggregationDisabled,
+			current:          wda.UlDataAggDisabled,
 			requireEndpoint:  true,
-			wantSets:         []qcom.WDAAggregationProtocol{qcom.WDAAggregationQMAPv5},
+			wantSets:         []wda.UlDataAggProtocol{wda.UlDataAggQmapV5Enabled},
 			wantGets:         []bool{false, true},
 			wantSetEndpoints: []bool{true},
 		},
 		{
 			name:    "reports exhaustion",
-			current: qcom.WDAAggregationDisabled,
-			setErrors: map[qcom.WDAAggregationProtocol]error{
-				qcom.WDAAggregationQMAPv5: errUnsupported,
-				qcom.WDAAggregationQMAPv4: errUnsupported,
-				qcom.WDAAggregationQMAP:   errUnsupported,
+			current: wda.UlDataAggDisabled,
+			setErrors: map[wda.UlDataAggProtocol]error{
+				wda.UlDataAggQmapV5Enabled: errUnsupported,
+				wda.UlDataAggQmapV4Enabled: errUnsupported,
+				wda.UlDataAggQmapEnabled:   errUnsupported,
 			},
-			wantSets: []qcom.WDAAggregationProtocol{
-				qcom.WDAAggregationQMAPv5,
-				qcom.WDAAggregationQMAPv4,
-				qcom.WDAAggregationQMAP,
+			wantSets: []wda.UlDataAggProtocol{
+				wda.UlDataAggQmapV5Enabled,
+				wda.UlDataAggQmapV4Enabled,
+				wda.UlDataAggQmapEnabled,
 			},
 			wantGets:         []bool{false, false, false, false},
 			wantSetEndpoints: []bool{false, false, false},
@@ -230,7 +232,7 @@ func TestConfigureIPAWDA(t *testing.T) {
 			}()
 
 			backend := New(client, "")
-			err = backend.configureIPAWDA(context.Background(), qcom.DataEndpoint{Type: qcom.DataEndpointEmbedded, InterfaceID: 1})
+			err = backend.configureIPAWDA(context.Background(), wds.DataEpIDType{EpType: common.DataEpTypeEmbedded, IfaceID: 1})
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("configureIPAWDA() error = %v, want error %v", err, tt.wantErr)
 			}
@@ -407,31 +409,31 @@ func writeIPASysfs(t *testing.T, sysPath, relativePath, value string) {
 }
 
 type wdaNegotiationTransport struct {
-	current         qcom.WDAAggregationProtocol
-	setErrors       map[qcom.WDAAggregationProtocol]error
+	current         wda.UlDataAggProtocol
+	setErrors       map[wda.UlDataAggProtocol]error
 	requireEndpoint bool
-	sets            []qcom.WDAAggregationProtocol
+	sets            []wda.UlDataAggProtocol
 	getEndpoints    []bool
 	setEndpoints    []bool
 }
 
 func (t *wdaNegotiationTransport) Do(_ context.Context, req qcom.Request) (qcom.Response, error) {
 	switch req.MessageID {
-	case qcom.MessageWDAGetDataFormat:
+	case wda.MessageGetDataFormat:
 		_, hasEndpoint := tlv.Value(req.TLVs, 0x10)
 		t.getEndpoints = append(t.getEndpoints, hasEndpoint)
 		if t.requireEndpoint && !hasEndpoint {
 			return testErrorResponse(req, qcom.QMIErrorMissingArgument), nil
 		}
 		return testResponse(req, wdaFormatTLVs(t.current)...), nil
-	case qcom.MessageWDASetDataFormat:
+	case wda.MessageSetDataFormat:
 		_, hasEndpoint := tlv.Value(req.TLVs, 0x17)
 		t.setEndpoints = append(t.setEndpoints, hasEndpoint)
 		value, ok := tlv.Value(req.TLVs, 0x12)
 		if !ok || len(value) != 4 {
 			return qcom.Response{}, errors.New("WDA uplink aggregation TLV is missing")
 		}
-		protocol := qcom.WDAAggregationProtocol(binary.LittleEndian.Uint32(value))
+		protocol := wda.UlDataAggProtocol(binary.LittleEndian.Uint32(value))
 		t.sets = append(t.sets, protocol)
 		if err := t.setErrors[protocol]; err != nil {
 			return qcom.Response{}, err
@@ -492,22 +494,22 @@ type ipaBearerTransport struct {
 func (t *ipaBearerTransport) Do(_ context.Context, req qcom.Request) (qcom.Response, error) {
 	t.requests = append(t.requests, req)
 	switch {
-	case req.Service == qcom.ServiceWDA && req.MessageID == qcom.MessageWDAGetDataFormat:
+	case req.Service == wda.Service && req.MessageID == wda.MessageGetDataFormat:
 		t.events.add("wda-get")
-		return testResponse(req, wdaFormatTLVs(qcom.WDAAggregationQMAPv5)...), nil
-	case req.Service == qcom.ServiceWDS && req.MessageID == qcom.MessageWDSSetClientIPFamily:
+		return testResponse(req, wdaFormatTLVs(wda.UlDataAggQmapV5Enabled)...), nil
+	case req.Service == wds.Service && req.MessageID == wds.MessageSetClientIPFamilyPref:
 		t.events.add("wds-family")
-	case req.Service == qcom.ServiceWDS && req.MessageID == qcom.MessageWDSBindMuxDataPort:
+	case req.Service == wds.Service && req.MessageID == wds.MessageBindMuxDataPort:
 		t.events.add("wds-bind")
 		if t.bindErr != nil {
 			return qcom.Response{}, t.bindErr
 		}
-	case req.Service == qcom.ServiceWDS && req.MessageID == qcom.MessageWDSStartNetworkInterface:
+	case req.Service == wds.Service && req.MessageID == wds.MessageStartNetworkInterface:
 		t.events.add("wds-start")
 		return testResponse(req, tlv.Uint(0x01, uint32(0x01020304))), nil
-	case req.Service == qcom.ServiceWDS && req.MessageID == qcom.MessageWDSGetRuntimeSettings:
+	case req.Service == wds.Service && req.MessageID == wds.MessageGetRuntimeSettings:
 		t.events.add("wds-runtime")
-	case req.Service == qcom.ServiceWDS && req.MessageID == qcom.MessageWDSStopNetworkInterface:
+	case req.Service == wds.Service && req.MessageID == wds.MessageStopNetworkInterface:
 		t.events.add("wds-stop")
 	default:
 		return qcom.Response{}, fmt.Errorf("unexpected QMI request service=0x%02X message=0x%04X", req.Service, req.MessageID)
@@ -544,9 +546,9 @@ func testErrorResponse(req qcom.Request, code qcom.QMIError) qcom.Response {
 	}
 }
 
-func wdaFormatTLVs(protocol qcom.WDAAggregationProtocol) []tlv.TLV {
+func wdaFormatTLVs(protocol wda.UlDataAggProtocol) []tlv.TLV {
 	return []tlv.TLV{
-		tlv.Uint(0x11, uint32(qcom.WDALinkLayerRawIP)),
+		tlv.Uint(0x11, uint32(wda.LinkLayerIPMode)),
 		tlv.Uint(0x12, uint32(protocol)),
 		tlv.Uint(0x13, uint32(protocol)),
 	}
@@ -555,7 +557,7 @@ func wdaFormatTLVs(protocol qcom.WDAAggregationProtocol) []tlv.TLV {
 func assertIPABindRequest(t *testing.T, requests []qcom.Request, wantMuxID uint8) {
 	t.Helper()
 	index := slices.IndexFunc(requests, func(req qcom.Request) bool {
-		return req.Service == qcom.ServiceWDS && req.MessageID == qcom.MessageWDSBindMuxDataPort
+		return req.Service == wds.Service && req.MessageID == wds.MessageBindMuxDataPort
 	})
 	if index < 0 {
 		t.Fatal("WDS Bind Mux Data Port request is missing")
@@ -565,7 +567,7 @@ func assertIPABindRequest(t *testing.T, requests []qcom.Request, wantMuxID uint8
 	if !ok || len(endpoint) != 8 {
 		t.Fatalf("endpoint TLV = % X, want 8 bytes", endpoint)
 	}
-	if got := qcom.DataEndpointType(binary.LittleEndian.Uint32(endpoint[:4])); got != qcom.DataEndpointEmbedded {
+	if got := uint32(binary.LittleEndian.Uint32(endpoint[:4])); got != uint32(common.DataEpTypeEmbedded) {
 		t.Errorf("endpoint type = %d, want embedded", got)
 	}
 	if got := binary.LittleEndian.Uint32(endpoint[4:]); got != 1 {

@@ -5,20 +5,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/nas"
 )
 
 func TestSignalFromInfo(t *testing.T) {
 	tests := []struct {
 		name string
-		info qcom.NASSignalInfo
+		info nas.SigInfoIndication
 		want Signal
 	}{
 		{
 			name: "maps LTE measurements",
-			info: qcom.NASSignalInfo{
-				LTEKnown: true,
-				LTE:      qcom.NASLTESignalInfo{RSSI: -70, RSRQ: -10, RSRP: -95, SNR: 125},
+			info: nas.SigInfoIndication{
+
+				LTESigInfo: &nas.LTESigInfoType{RSSI: -70, RSRQ: -10, RSRP: -95, Snr: 125},
 			},
 			want: Signal{
 				Quality: 69,
@@ -73,7 +73,7 @@ func TestSignalReportConfigs(t *testing.T) {
 				}
 				return
 			}
-			if lte == nil || nr5g == nil || uint8(lte.Rate) != tt.wantRate || uint8(nr5g.Rate) != tt.wantRate {
+			if lte == nil || nr5g == nil || uint8(lte.RptRate) != tt.wantRate || uint8(nr5g.RptRate) != tt.wantRate {
 				t.Errorf("signalReportConfigs() = (%v, %v), want rate %d", lte, nr5g, tt.wantRate)
 			}
 		})

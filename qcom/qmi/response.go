@@ -8,6 +8,7 @@ import (
 	"io"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/ctl"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
 
@@ -51,14 +52,14 @@ func (r Response) qcomIndication() qcom.Indication {
 }
 
 func (r Response) isResponse() bool {
-	if qcom.ServiceType(r.QMUXHeader.ServiceType) == qcom.ServiceControl {
+	if qcom.ServiceType(r.QMUXHeader.ServiceType) == ctl.Service {
 		return r.MessageType == controlMessageTypeResponse
 	}
 	return r.MessageType == qcom.MessageTypeResponse
 }
 
 func (r Response) isIndication() bool {
-	if qcom.ServiceType(r.QMUXHeader.ServiceType) == qcom.ServiceControl {
+	if qcom.ServiceType(r.QMUXHeader.ServiceType) == ctl.Service {
 		return r.MessageType == controlMessageTypeIndication
 	}
 	return r.MessageType == qcom.MessageTypeIndication
@@ -81,7 +82,7 @@ func (r *Response) UnmarshalBinary(data []byte) error {
 		return fmt.Errorf("parsing QMI message: QMUX length mismatch: got %d bytes, header declares %d", got, want)
 	}
 
-	if qcom.ServiceType(r.QMUXHeader.ServiceType) == qcom.ServiceControl {
+	if qcom.ServiceType(r.QMUXHeader.ServiceType) == ctl.Service {
 		var header Header[uint8]
 		if err := binary.Read(reader, binary.LittleEndian, &header); err != nil {
 			return fmt.Errorf("parsing QMI message: read control QMI header: %w", err)
@@ -101,7 +102,7 @@ func (r *Response) UnmarshalBinary(data []byte) error {
 		r.MessageLength = header.MessageLength
 	}
 
-	if qcom.ServiceType(r.QMUXHeader.ServiceType) == qcom.ServiceControl {
+	if qcom.ServiceType(r.QMUXHeader.ServiceType) == ctl.Service {
 		if !r.isResponse() && !r.isIndication() {
 			return fmt.Errorf("parsing QMI message: %w: 0x%02X", errUnexpectedControlMessageType, r.MessageType)
 		}

@@ -20,6 +20,7 @@ type FileStructure byte
 const (
 	StructureTransparent FileStructure = 0x41
 	StructureLinearFixed FileStructure = 0x42
+	StructureCyclic      FileStructure = 0x46 // ETSI TS 102 221, shareable cyclic EF.
 )
 
 type FileType byte

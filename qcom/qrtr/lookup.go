@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"time"
-	"unsafe"
 
 	"github.com/damonto/wwan-go/qcom"
 	"golang.org/x/sys/unix"
@@ -16,7 +15,7 @@ import (
 
 const serviceLookupTimeout = 5 * time.Second
 
-func (c *Conn) findService(ctx context.Context, serviceType qcom.ServiceType) (*service, error) {
+func (c *Conn) findService(ctx context.Context, serviceType qcom.ServiceType, selection *serverInstance) (*service, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -44,7 +43,7 @@ func (c *Conn) findService(ctx context.Context, serviceType qcom.ServiceType) (*
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		buf, _, err := c.recvPacketWithDeadline(deadline, c.currentDeadlineSeq())
+		buf, from, err := c.recvPacketWithDeadline(deadline, c.currentDeadlineSeq())
 		if err != nil {
 			if errors.Is(err, errReadDeadlineChanged) {
 				continue
@@ -54,18 +53,12 @@ func (c *Conn) findService(ctx context.Context, serviceType qcom.ServiceType) (*
 			}
 			return nil, lookupContextError(ctx, err)
 		}
-		if len(buf) < int(unsafe.Sizeof(controlPacket{})) {
+		if from.Port != portControl {
 			continue
 		}
-		if packetType(binary.LittleEndian.Uint32(buf[:4])) != packetTypeNewServer {
-			continue
-		}
-		var service service
-		if err := binary.Read(bytes.NewReader(buf[4:]), binary.LittleEndian, &service); err != nil {
-			return nil, fmt.Errorf("read QRTR service announcement: %w", err)
-		}
-		if qcom.ServiceType(service.Service) == serviceType {
-			return &service, nil
+		server, ok := serverPacket(buf, packetTypeNewServer)
+		if ok && server.matches(serviceType, selection) {
+			return &server, nil
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -139,4 +132,36 @@ func lookupContextError(ctx context.Context, err error) error {
 		return context.DeadlineExceeded
 	}
 	return err
+}
+
+// The QRTR control union uses the server layout for NEW/DEL_SERVER and
+// the client layout for BYE (Qualcomm qrtr/lib/qrtr.c, qrtr_decode).
+func serverPacket(b []byte, command packetType) (service, bool) {
+	if len(b) < 20 || packetType(binary.LittleEndian.Uint32(b)) != command {
+		return service{}, false
+	}
+	return service{
+		Service:  binary.LittleEndian.Uint32(b[4:]),
+		Instance: binary.LittleEndian.Uint32(b[8:]),
+		Node:     binary.LittleEndian.Uint32(b[12:]),
+		Port:     binary.LittleEndian.Uint32(b[16:]),
+	}, true
+}
+
+func (s service) matches(id qcom.ServiceType, selection *serverInstance) bool {
+	if s.Service != uint32(id) || s.Port == 0 || s.Port == portControl {
+		return false
+	}
+	return selection == nil || (uint8(s.Instance) == selection.version && s.Instance>>8 == selection.instance)
+}
+
+func (s service) removedBy(b []byte) bool {
+	if len(b) < 20 {
+		return false
+	}
+	if packetType(binary.LittleEndian.Uint32(b)) == packetTypeBye {
+		return binary.LittleEndian.Uint32(b[4:]) == s.Node
+	}
+	removed, ok := serverPacket(b, packetTypeDelServer)
+	return ok && removed == s
 }

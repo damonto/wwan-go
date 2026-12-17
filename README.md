@@ -50,9 +50,12 @@ cdcwdm                       Linux cdc-wdm connection primitive
 mbim                         MBIM protocol, proxy/direct dialers, UICC access
 modem                        Linux modem discovery and unified QMI/MBIM operations
 qcom                         QCOM client, QMI service primitives, constants, and transport contracts
+qcom/idl                     Generated QMI service messages, enums, and codecs
+qcom/idl/wire                Shared codecs for generated QMI service messages
 qcom/qmi                     QMI/QMUX transport, proxy/direct dialers
 qcom/qrtr                    QRTR transport for QMI services
 qcom/tlv                     QCOM QMI TLV types, codecs, constructors, and lookup helpers
+qcom/transport               Ordered indication queues and write coordination for QMUX and QRTR
 sim                          SIM/USIM/ISIM card loading and high-level operations
 sim/card                     Card-facing interfaces consumed by sim
 sim/command                  APDU command helpers used by sim
@@ -289,9 +292,157 @@ Direct mode:
 transport, err := qmi.Open(ctx, qmi.WithDirect("/dev/cdc-wdm0"))
 ```
 
+### Qualcomm service messages
+
+The [IDL service index](qcom/idl/SERVICES.md) lists the covered service
+versions, commands and indications. See the [coverage notes](qcom/idl/COVERAGE.md)
+for the original gaps and the operations managed by the client.
+This is a breaking change for users of the former `qcom` service API.
+Import the generated service package under `qcom/idl`. For example, use
+`nas.Service`, `nas.MessageGetServingSystem` and `nas.GetServingSystemRequest`
+in place of the old root-package constants and request type. The root
+`qcom.Request`, `Response` and `Indication` still represent transport frames.
+Use the service package for enums and masks as well. Host IDL enum fields
+and their constants have named Go types matching their wire width. For
+example, set `IPFamilyPreference: new(wds.IPFamilyPrefIPv4)` in a
+`wds.StartNetworkInterfaceRequest`. A negotiated `wds.IPFamily` is a
+different type. Unknown enum values survive decoding and re-encoding.
+
+The Go bindings build without the reference tree, Python or a C compiler.
+Use generated requests directly for single commands. The following examples
+assume an open client and the corresponding service imports.
+
+| Operation | Call |
+| --- | --- |
+| Serving system | `qcom.Call(ctx, client, &nas.GetServingSystemRequest{})` |
+| Preferred networks | `qcom.Call(ctx, client, &nas.GetPreferredNetworksRequest{})` |
+| SIM ATR | `qcom.Call(ctx, client, &uim.GetATRRequest{Slot: uim.Slot(client.Slot())})` |
+| eUICC metadata | `qcom.CallOnce(ctx, client, &uim.GetProfileInfoRequest{Slot: client.LogicalSlot(), ProfileID: uim.ProfileID1})` |
+| LTE attach parameters | `qcom.Call(ctx, client, &wds.GetLTEAttachParamsRequest{})` |
+| LTE attach profiles | `qcom.Call(ctx, client, &wds.GetLTEAttachPDNListRequest{})` |
+| RF exposure state | `qcom.Call(ctx, client, &sar.RFGetStateRequest{})` |
+
+`Slot()` returns the configured physical slot. `LogicalSlot()` returns the
+logical slot selected by `ActivateSlot` and defaults to 1. Check optional
+fields for nil before reading them. For example, `GetATRResponse.ATRValue`
+can be absent even if the command succeeded.
+
+Use the client helpers for
+operations that manage a data session, scan or multi-part APDU transfer.
+For example, the [NAS scan messages](qcom/idl/nas/scan_gen.go) define the
+fields for both scan modes. The [incremental scan client](qcom/nas_scan.go)
+validates the search settings, subscribes before starting and attempts to
+abort the scan if the caller cancels the context.
+
+For a single command, import `github.com/damonto/wwan-go/qcom` and
+`github.com/damonto/wwan-go/qcom/idl/nas`. Given an open `client` and `ctx`:
+
+```go
+bands, err := qcom.Call(ctx, client, &nas.GetNR5GBandPriorityListRequest{})
+if err != nil {
+    return err
+}
+if bands.ConfiguredBandPriorityList != nil {
+    log.Printf("NR band priority: %v", *bands.ConfiguredBandPriorityList)
+}
+```
+
+- `qcom.Call` retries once if the modem explicitly rejects an invalid
+  client ID. `qcom.CallOnce` never retries. Neither replays a request
+  interrupted by a CID revocation. Use `qcom.CallPDN` for commands on an open PDN session.
+  `qcom.CallPDC` assigns the token and waits for the corresponding result.
+  `qcom.CallLOC` serializes commands that have an untagged completion.
+  Provide a deadline for operations that wait for an indication.
+- A failed QMI result can
+  return both a decoded response and a typed error. The raw equivalents
+  are `Client.Exchange` and `Client.ServiceIndications`.
+- For UIM and CAT2 commands with an `IndicationToken`, set a unique
+  token and use `ack, completion, err := qcom.CallAsync(ctx, client, req)`.
+  It subscribes before sending and waits for the matching result. Supply
+  a deadline. Canceling the wait does not cancel modem-side work. Long
+  UIM file data uses a separate indication stream.
+- `qcom.Subscribe[nas.SigInfoIndication](ctx, client)` installs a local
+  subscription. Call `Next(ctx)` to receive ordered updates and `Close()`
+  to unsubscribe. Subscribe before issuing a command that can produce
+  immediate indications. The caller owns modem registrations, completion
+  tokens, session cleanup and any changes to modem state. Avoid mixing
+  low-level registration changes with managed watchers on the same CID.
+  Managed watches subscribe before registration. If the modem rejects
+  the CID during setup, the client repeats setup once on a fresh CID.
+  Existing watches close when their endpoint is invalidated. Start a new
+  watch to resume reporting.
+- For offline use, call `req.MarshalTLVs()` or `resp.UnmarshalTLVs(values)`
+  on a generated message. A nil optional
+  field omits its TLV. A pointer to an empty slice sends an empty array.
+  Decoding replaces the destination only on success. Use `qcom.NewRequest`
+  to prepare a request for a separately managed transport. CTL allocation
+  and release are reserved for the client when calling through `qcom.Call`.
+- Use `ServiceVersions` on QMUX and, on services defining the common queries,
+  `ServiceSupportedMessages` and `ServiceSupportedFields` to check firmware
+  support. An IDL version describes the binding. Availability, permitted
+  values and operation sequencing depend on the target firmware.
+
+A CTL client ID revocation interrupts pending requests with
+`qcom.ErrClientIDRevoked` and closes affected subscriptions. A subsequent
+call can obtain a fresh cached ID. Close invalidated dedicated sessions
+before creating replacements. Interrupted commands are never replayed on
+revocation. Broadcast indications retain client ID `0xff`.
+
+### AUTH sessions
+
+Use `RunAKA` with an `auth.RunAKAAlgoRequest` from `qcom/idl/auth` and
+check `AKAAlgoResult.AKAStatus` on the matching indication. Synchronization
+failure can include response data even when the QMI exchange succeeded.
+
+`StartEAPSession` takes an `auth.StartEAPSessionRequest`. Defer the session's
+`Close` before exchanging packets. `SendPacket` uses the extended command
+(up to 4,096 bytes), and `SendLegacyPacket` selects the older 256-byte
+command explicitly. `WaitResult` reports acceptance or rejection. Request
+`Credentials` or `LegacySessionKeys` on that same session. Use one managed
+session per client and close it before closing the client.
+
+### SIM, network scans and attach actions
+
+- `ExtendedCardStatus` requests up to five logical slots. `CardStatus` and
+  `WatchCardStatus` select extended status for logical slots 3 through 5.
+  Physical slot information can include an EID and extended card state.
+- `SendAPDUWithOptions` checks modem support before splitting commands
+  larger than 1,024 bytes. It accepts at most 65,535 bytes. Long responses
+  for APDU, transparent files and `ReadBERTLV` require indication support.
+- Use `UIMEID` and `UIMProfiles` for discovery. `UIMProfiles` returns
+  the generated `*uim.GetSIMProfileResponse`. `UIMAddProfile` takes a
+  `uim.AddProfileRequest` and reports `uim.AddProfileIndication` values
+  to the optional callback until installation finishes.
+  Supply a deadline. Explicit consent uses `UIMProfileUserConsent`.
+  Canceling the wait can leave a download running on the modem. The
+  modem can require host HTTP support. In that case start
+  `WatchUIMHTTP(ctx, maxBody, handler)` first and check its terminal error
+  channel. It reassembles ordered requests and splits replies into
+  acknowledged 2,048-byte chunks. The handler controls all network access,
+  must validate modem-provided URLs and headers, and must honor cancellation.
+- `NetworkScan` accepts `nas.PerformNetworkScanRequest` and returns
+  `*nas.PerformNetworkScanResponse`. Per-network name sources and SIB2
+  flags use the order of `NAS3GPPNetworkInfo`. RAT and MNC digit lists
+  identify networks by MCC and MNC.
+- `IncrementalNetworkScan` accepts `nas.PerformIncrementalNetworkScanRequest`
+  and streams `nas.PerformIncrementalNetworkScanIndication`. Cancel its
+  context when leaving a scan. `NASWatchServingSystem` now streams
+  `nas.ServingSystemIndication`. Use `modem` for protocol-neutral status.
+- `wds.GetLTEAttachParamsResponse` can include IPv4 addresses and IPv6 prefixes.
+  `WDSSetLTEAttachPDNList` returns on acknowledgment. Use
+  `WDSSetLTEAttachPDNListAndWait` to wait for detach or disconnect.
+  The modem supplies no action token. Avoid starting another action while
+  a previous one may still be in progress on the same endpoint.
+
 ## QCOM Client over QRTR
 
-QRTR uses the top-level `qcom/qrtr` package and is not nested under `qmi`.
+QRTR uses the top-level `qcom/qrtr` package. The direct dialer defaults
+to the first matching announcement. Use
+`qrtr.WithServiceInstance(nas.Service, 1, 0)` to select version 1,
+instance 0 for NAS. A matching server removal or node departure interrupts
+pending requests with `qrtr.ErrServiceRemoved`. The next call on a dialing
+transport discovers a new endpoint. Re-establish sessions and subscriptions
+after a disconnect. QRTR uses service sockets and has no CTL service.
 
 ```go
 package main

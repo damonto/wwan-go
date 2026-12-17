@@ -10,23 +10,23 @@ import (
 	"sync"
 	"time"
 
-	"github.com/damonto/wwan-go/qcom/tlv"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
 
 // PDNConfig describes a general QMI WDS packet-data call.
 type PDNConfig struct {
 	APN               string
-	Authentication    WDSAuthenticationMask
+	Authentication    uint8
 	Username          string
 	Password          string
-	IPPreference      WDSIPPreference
+	IPPreference      wds.IPFamilyPreference
 	ProfileIndex      uint8
-	Subscription      *WDSSubscription
+	Subscription      *wds.BindSubscription
 	RequestTimeout    time.Duration
 	MuxDataPort       *WDSMuxDataPort
 	LegacyMuxDataPort WDSSIOPort
 	LegacyMuxFallback *WDSMuxDataPort
-	CallType          *WDSCallType
+	CallType          *wds.CallType
 }
 
 // PDNOpenResult reports one packet-data call from OpenPDNs. Session is set
@@ -47,7 +47,7 @@ type PDNInfo struct {
 	IPv6PrefixLength uint8
 	DNS              []net.IP
 	MTU              uint32
-	IPFamily         WDSIPFamily
+	IPFamily         wds.IPFamily
 	PacketDataReady  bool
 }
 
@@ -73,7 +73,7 @@ type PDNSession struct {
 	releaseWDSClient  bool
 	packetDataHandle  uint32
 	requestedSettings WDSRuntimeSettingsMask
-	connectionStatus  WDSConnectionStatus
+	connectionStatus  wds.ConnectionStatus
 
 	watchMu        contextMutex
 	statusWatchers int
@@ -136,7 +136,11 @@ func (c *Client) OpenPDNs(ctx context.Context, configs []PDNConfig) ([]PDNOpenRe
 
 	requests := make([]Request, len(sessions))
 	for i, session := range sessions {
-		requests[i] = session.startRequest(openConfigs[i])
+		req, err := session.startRequest(openConfigs[i])
+		if err != nil {
+			return nil, errors.Join(err, closePDNSessions(sessions))
+		}
+		requests[i] = req
 	}
 	responses, responseErrs, dispatchErr := c.dispatchRequests(ctx, requests)
 	if dispatchErr != nil {
@@ -223,13 +227,13 @@ func normalizePDNOpenConfig(cfg pdnOpenConfig) (pdnOpenConfig, error) {
 		}
 	}
 	cfg.APN = strings.TrimSpace(cfg.APN)
-	if err := validateWDSString(cfg.APN, wdsAPNMaxLength); err != nil {
+	if err := validateWDSString(cfg.APN, wds.APNNameMax); err != nil {
 		return pdnOpenConfig{}, fmt.Errorf("validating WDS APN: %w", err)
 	}
-	if err := validateWDSString(cfg.Username, wdsUsernameMaxLength); err != nil {
+	if err := validateWDSString(cfg.Username, wds.UserNameMax); err != nil {
 		return pdnOpenConfig{}, fmt.Errorf("validating WDS username: %w", err)
 	}
-	if err := validateWDSString(cfg.Password, wdsPasswordMaxLength); err != nil {
+	if err := validateWDSString(cfg.Password, wds.PasswordMax); err != nil {
 		return pdnOpenConfig{}, fmt.Errorf("validating WDS password: %w", err)
 	}
 	if err := validateWDSAuthentication(cfg.Authentication); err != nil {
@@ -244,7 +248,7 @@ func normalizePDNOpenConfig(cfg pdnOpenConfig) (pdnOpenConfig, error) {
 func (c *Client) preparePDN(ctx context.Context, cfg pdnOpenConfig) (*PDNSession, error) {
 	session := &PDNSession{client: c, timeout: cfg.RequestTimeout, done: make(chan struct{})}
 
-	wdsClientID, releaseWDSClient, err := c.sessionServiceClientID(ctx, ServiceWDS)
+	wdsClientID, releaseWDSClient, err := c.sessionServiceClientID(ctx, wds.Service)
 	if err != nil {
 		return nil, fmt.Errorf("open WDS client: %w", err)
 	}
@@ -274,8 +278,8 @@ func (c *Client) preparePDN(ctx context.Context, cfg pdnOpenConfig) (*PDNSession
 	// setup sequence scopes the family to the already-bound endpoint; doing it
 	// in the opposite order can leave a second client on the same mux with an
 	// invalid family preference on some firmware.
-	if !cfg.profileIPFamily && (cfg.IPPreference == WDSIPPreferenceIPv4 || cfg.IPPreference == WDSIPPreferenceIPv6) {
-		if err := session.setClientIPFamily(ctx, WDSIPFamily(cfg.IPPreference)); err != nil {
+	if !cfg.profileIPFamily && (cfg.IPPreference == wds.IPFamilyPrefIPv4 || cfg.IPPreference == wds.IPFamilyPrefIPv6) {
+		if err := session.setClientIPFamily(ctx, wds.IPFamily(cfg.IPPreference)); err != nil {
 			return nil, errors.Join(err, session.Close())
 		}
 	}
@@ -290,17 +294,17 @@ func (s *PDNSession) loadRuntime(ctx context.Context) error {
 	s.mu.Lock()
 	s.runtime = runtime
 	s.info = pdnInfo(runtime, s.packetDataHandle != 0)
-	s.connectionStatus = WDSConnectionStatusConnected
+	s.connectionStatus = wds.ConnectionStatusConnected
 	s.mu.Unlock()
 	return nil
 }
 
-func validateWDSIPPreference(preference WDSIPPreference) error {
+func validateWDSIPPreference(preference wds.IPFamilyPreference) error {
 	switch preference {
 	case WDSIPPreferenceDefault,
-		WDSIPPreferenceIPv4,
-		WDSIPPreferenceIPv6,
-		WDSIPPreferenceUnspecified:
+		wds.IPFamilyPrefIPv4,
+		wds.IPFamilyPrefIPv6,
+		wds.IPFamilyPrefUnspec:
 		return nil
 	default:
 		return fmt.Errorf("unsupported WDS IP preference %d", preference)
@@ -392,110 +396,118 @@ func (s *PDNSession) CloseContext(ctx context.Context) error {
 		s.mu.Unlock()
 		s.watchMu.Unlock()
 		if releaseWDSClient {
-			err = errors.Join(err, s.client.releaseServiceClientID(cleanup, ServiceWDS, wdsClientID))
+			err = errors.Join(err, s.client.releaseServiceClientID(cleanup, wds.Service, wdsClientID))
 		}
 		s.closeErr = err
 	})
 	return s.closeErr
 }
 
-func (s *PDNSession) setClientIPFamily(ctx context.Context, family WDSIPFamily) error {
-	resp, err := s.client.requestServiceWithTimeout(ctx, ServiceWDS, s.wdsClientID, MessageWDSSetClientIPFamily, tlv.TLVs{tlv.Uint(0x01, uint8(family))}, s.timeout)
+func (s *PDNSession) setClientIPFamily(ctx context.Context, family wds.IPFamily) error {
+	_, err := CallPDN(ctx, s, &wds.SetClientIPFamilyPrefRequest{IPPreference: family})
 	if err != nil {
-		return fmt.Errorf("set WDS client IP family: %w", err)
-	}
-	if err := resultOK(resp); err != nil {
 		return fmt.Errorf("set WDS client IP family: %w", err)
 	}
 	return nil
 }
 
-func (s *PDNSession) bindSubscription(ctx context.Context, subscription WDSSubscription) error {
-	req, err := (WDSBindSubscriptionRequest{
-		ClientID:     s.wdsClientID,
-		Timeout:      s.timeout,
-		Subscription: subscription,
-	}).Request()
+func (s *PDNSession) bindSubscription(ctx context.Context, subscription wds.BindSubscription) error {
+	_, err := CallPDN(ctx, s, &wds.BindSubscriptionRequest{Subscription: subscription})
 	if err != nil {
-		return err
-	}
-	resp, err := s.client.requestServiceWithTimeout(ctx, req.Service, req.ClientID, req.MessageID, req.TLVs, req.Timeout)
-	if err != nil {
-		return fmt.Errorf("bind WDS subscription: %w", err)
-	}
-	if err := resultOK(resp); err != nil {
 		return fmt.Errorf("bind WDS subscription: %w", err)
 	}
 	return nil
 }
 
-func (s *PDNSession) bindMuxDataPort(ctx context.Context, dataPort WDSMuxDataPort) error {
-	req := WDSBindMuxDataPortRequest{ClientID: s.wdsClientID, Timeout: s.timeout, DataPort: dataPort}.Request()
-	resp, err := s.client.requestServiceWithTimeout(ctx, req.Service, req.ClientID, req.MessageID, req.TLVs, req.Timeout)
-	if err != nil {
-		return &WDSBindMuxDataPortError{Err: err}
+func (s *PDNSession) bindMuxDataPort(ctx context.Context, port WDSMuxDataPort) error {
+	req := wds.BindMuxDataPortRequest{MuxID: &port.MuxID}
+	req.EpID = port.Endpoint
+	if port.Reversed {
+		req.Reversed = new(uint8(1))
 	}
-	if err := resultOK(resp); err != nil {
+	if port.ClientType != wds.ClientTypeReserved {
+		req.ClientType = new(port.ClientType)
+	}
+	if _, err := CallPDN(ctx, s, &req); err != nil {
 		return &WDSBindMuxDataPortError{Err: err}
 	}
 	return nil
 }
 
-func (s *PDNSession) bindLegacyMuxDataPort(ctx context.Context, dataPort WDSSIOPort) error {
-	req := WDSLegacyBindMuxDataPortRequest{ClientID: s.wdsClientID, Timeout: s.timeout, DataPort: dataPort}.Request()
-	resp, err := s.client.requestServiceWithTimeout(ctx, req.Service, req.ClientID, req.MessageID, req.TLVs, req.Timeout)
+func (s *PDNSession) bindLegacyMuxDataPort(ctx context.Context, port WDSSIOPort) error {
+	_, err := CallPDN(ctx, s, &wds.BindDataPortRequest{DataPort: uint16(port)})
 	if err != nil {
-		return fmt.Errorf("bind WDS legacy mux data port: %w", err)
-	}
-	if err := resultOK(resp); err != nil {
 		return fmt.Errorf("bind WDS legacy mux data port: %w", err)
 	}
 	return nil
 }
 
 func (s *PDNSession) start(ctx context.Context, cfg pdnOpenConfig) error {
-	req := s.startRequest(cfg)
+	req, err := s.startRequest(cfg)
+	if err != nil {
+		return err
+	}
 	resp, err := s.client.requestServiceWithTimeout(ctx, req.Service, req.ClientID, req.MessageID, req.TLVs, req.Timeout)
 	return s.acceptStartResponse(resp, err)
 }
 
-func (s *PDNSession) startRequest(cfg pdnOpenConfig) Request {
-	return WDSStartNetworkInterfaceRequest{
-		ClientID:             s.wdsClientID,
-		Timeout:              s.timeout,
-		APN:                  cfg.APN,
-		Authentication:       cfg.Authentication,
-		Username:             cfg.Username,
-		Password:             cfg.Password,
-		IPPreference:         cfg.IPPreference,
-		TechnologyPreference: cfg.technology,
-		ProfileIndex3GPP:     cfg.ProfileIndex,
-		CallType:             cfg.CallType,
-	}.Request()
+func (s *PDNSession) startRequest(cfg pdnOpenConfig) (Request, error) {
+	var start wds.StartNetworkInterfaceRequest
+	if cfg.APN != "" {
+		start.APNName = &cfg.APN
+	}
+	if cfg.Authentication != 0 {
+		start.AuthenticationPreference = &cfg.Authentication
+	}
+	if cfg.Username != "" {
+		start.Username = &cfg.Username
+	}
+	if cfg.Password != "" {
+		start.Password = &cfg.Password
+	}
+	if cfg.IPPreference != WDSIPPreferenceDefault {
+		start.IPFamilyPreference = new(cfg.IPPreference)
+	}
+	if cfg.technology != 0 {
+		start.TechnologyPreference = new(uint8(cfg.technology))
+	}
+	if cfg.ProfileIndex != 0 {
+		start.ProfileIndex = &cfg.ProfileIndex
+	}
+	if cfg.CallType != nil {
+		start.CallType = new(*cfg.CallType)
+	}
+	req, err := NewRequest(&start)
+	req.ClientID = s.wdsClientID
+	req.Timeout = s.timeout
+	return req, err
 }
 
 func (s *PDNSession) acceptStartResponse(resp Response, err error) error {
 	if err != nil {
 		return fmt.Errorf("start WDS network: %w", err)
 	}
-	var parsed WDSStartNetworkInterfaceResponse
+	var parsed wds.StartNetworkInterfaceResponse
 	if err := parsed.UnmarshalTLVs(resp.TLVs); err != nil {
-		return err
+		return errors.Join(resultOK(resp), err)
 	}
 	if err := resultOK(resp); err != nil {
-		return &WDSStartNetworkError{
-			Err:                     err,
-			CallEndReason:           parsed.CallEndReason,
-			HasCallEndReason:        parsed.HasCallEndReason,
-			VerboseCallEndReason:    parsed.VerboseCallEndReason,
-			HasVerboseCallEndReason: parsed.HasVerboseCallEndReason,
+		e := &WDSStartNetworkError{Err: err}
+		if v := parsed.CallEndReason; v != nil {
+			e.HasCallEndReason = true
+			e.CallEndReason = *v
 		}
+		if v := parsed.VerboseCallEndReason; v != nil {
+			e.HasVerboseCallEndReason = true
+			e.VerboseCallEndReason = verboseReason(v)
+		}
+		return e
 	}
-	if parsed.PacketDataHandle == 0 {
+	if parsed.PktDataHandle == 0 {
 		return errors.New("start WDS network: packet data handle is missing")
 	}
 	s.mu.Lock()
-	s.packetDataHandle = parsed.PacketDataHandle
+	s.packetDataHandle = parsed.PktDataHandle
 	s.mu.Unlock()
 	return nil
 }
@@ -506,7 +518,12 @@ func (s *PDNSession) stop(ctx context.Context) error {
 	timeout := s.timeout
 	packetDataHandle := s.packetDataHandle
 	s.mu.RUnlock()
-	req := WDSStopNetworkInterfaceRequest{ClientID: clientID, Timeout: timeout, PacketDataHandle: packetDataHandle}.Request()
+	req, err := NewRequest(&wds.StopNetworkInterfaceRequest{PktDataHandle: packetDataHandle})
+	if err != nil {
+		return err
+	}
+	req.ClientID = clientID
+	req.Timeout = timeout
 	resp, err := s.client.requestServiceWithTimeout(ctx, req.Service, req.ClientID, req.MessageID, req.TLVs, req.Timeout)
 	if err != nil {
 		return fmt.Errorf("stop WDS network: %w", err)
@@ -523,23 +540,14 @@ func (s *PDNSession) stop(ctx context.Context) error {
 }
 
 func (s *PDNSession) runtimeSettings(ctx context.Context, requested WDSRuntimeSettingsMask) (WDSRuntimeSettings, error) {
-	s.mu.RLock()
-	clientID := s.wdsClientID
-	timeout := s.timeout
-	s.mu.RUnlock()
-	req := WDSGetRuntimeSettingsRequest{ClientID: clientID, Timeout: timeout, RequestedSettings: requested}.Request()
-	resp, err := s.client.requestServiceWithTimeout(ctx, req.Service, req.ClientID, req.MessageID, req.TLVs, req.Timeout)
+	if requested == 0 {
+		requested = WDSRuntimeRequestedIMSSettings
+	}
+	r, err := CallPDN(ctx, s, &wds.GetRuntimeSettingsRequest{RequestedSettings: new(uint32(requested))})
 	if err != nil {
 		return WDSRuntimeSettings{}, err
 	}
-	if err := resultOK(resp); err != nil {
-		return WDSRuntimeSettings{}, err
-	}
-	var parsed WDSGetRuntimeSettingsResponse
-	if err := parsed.UnmarshalTLVs(resp.TLVs); err != nil {
-		return WDSRuntimeSettings{}, err
-	}
-	return parsed.Settings, nil
+	return runtimeSettings(r)
 }
 
 func cloneIPs(ips []net.IP) []net.IP {

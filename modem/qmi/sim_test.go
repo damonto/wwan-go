@@ -12,11 +12,13 @@ import (
 
 	"github.com/damonto/wwan-go/modem/contract"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/dms"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
 
 type simInfoTestTransport struct {
-	appState          qcom.ApplicationState
+	appState          uim.AppState
 	rawICCID          []byte
 	dmsICCID          string
 	imsi              string
@@ -25,11 +27,11 @@ type simInfoTestTransport struct {
 
 func (t *simInfoTestTransport) Do(_ context.Context, req qcom.Request) (qcom.Response, error) {
 	switch req.MessageID {
-	case qcom.MessageRegisterEvents:
+	case uim.MessageEventReg:
 		return simInfoTestResponse(req), nil
-	case qcom.MessageGetCardStatus:
+	case uim.MessageGetCardStatus:
 		return simInfoTestResponse(req, tlv.Bytes(0x10, encodeSIMCardStatus(t.appState))), nil
-	case qcom.MessageReadTransparent:
+	case uim.MessageReadTransparent:
 		if !t.transparentReadOK {
 			return simInfoTestErrorResponse(req, qcom.QMIErrorNotSupported), nil
 		}
@@ -39,11 +41,11 @@ func (t *simInfoTestTransport) Do(_ context.Context, req qcom.Request) (qcom.Res
 			tlv.Bytes(0x10, []byte{0x90, 0x00}),
 			tlv.Bytes(0x11, data),
 		), nil
-	case qcom.MessageDMSUIMGetICCID:
+	case dms.MessageUIMGetICCID:
 		return simInfoTestResponse(req, tlv.Bytes(0x01, []byte(t.dmsICCID))), nil
-	case qcom.MessageDMSUIMGetIMSI:
+	case dms.MessageUIMGetIMSI:
 		return simInfoTestResponse(req, tlv.Bytes(0x01, []byte(t.imsi))), nil
-	case qcom.MessageDMSGetMSISDN:
+	case dms.MessageGetMsisdn:
 		return simInfoTestResponse(req, tlv.Bytes(0x01, nil)), nil
 	default:
 		return qcom.Response{}, fmt.Errorf("unexpected QMI message 0x%04X", req.MessageID)
@@ -72,19 +74,19 @@ func TestSIMInfoFallsBackToDMSICCID(t *testing.T) {
 	)
 	tests := []struct {
 		name              string
-		appState          qcom.ApplicationState
+		appState          uim.AppState
 		transparentReadOK bool
 		wantState         SIMState
 		wantIMSI          string
 	}{
 		{
 			name:      "locked SIM",
-			appState:  qcom.ApplicationStatePIN1OrUPINRequired,
+			appState:  uim.AppStatePIN1OrUpinReq,
 			wantState: SIMStateLocked,
 		},
 		{
 			name:      "EF_ICCID unavailable",
-			appState:  qcom.ApplicationStateReady,
+			appState:  uim.AppStateReady,
 			wantState: SIMStateReady,
 			wantIMSI:  imsi,
 		},
@@ -129,7 +131,7 @@ func TestWatchSIMEnrichesInitialSnapshot(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &simInfoTestTransport{
-				appState:          qcom.ApplicationStateReady,
+				appState:          uim.AppStateReady,
 				rawICCID:          []byte{0x98, 0x68, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0},
 				dmsICCID:          iccid,
 				imsi:              imsi,
@@ -206,13 +208,13 @@ func simInfoTestErrorResponse(req qcom.Request, qmiErr qcom.QMIError) qcom.Respo
 	}
 }
 
-func encodeSIMCardStatus(appState qcom.ApplicationState) []byte {
+func encodeSIMCardStatus(appState uim.AppState) []byte {
 	value := make([]byte, 8)
 	value = append(value,
 		0x01,
-		byte(qcom.CardStatePresent), 0x00, 0x00, 0x00, 0x00,
+		byte(uim.CardStatePresent), 0x00, 0x00, 0x00, 0x00,
 		0x01,
-		byte(qcom.ApplicationTypeUSIM), byte(appState),
+		byte(uim.AppTypeUSIM), byte(appState),
 	)
 	return append(value, make([]byte, 12)...)
 }
@@ -225,7 +227,7 @@ type simIdentityTransport struct {
 
 func (t *simIdentityTransport) Do(ctx context.Context, req qcom.Request) (qcom.Response, error) {
 	t.requests = append(t.requests, req)
-	if req.Service != qcom.ServiceUIM || req.MessageID != qcom.MessageReadTransparent {
+	if req.Service != uim.Service || req.MessageID != uim.MessageReadTransparent {
 		t.t.Fatalf("request = service 0x%02X message 0x%04X, want UIM read transparent", req.Service, req.MessageID)
 	}
 	deadline, ok := ctx.Deadline()
@@ -252,7 +254,7 @@ func (*simIdentityTransport) Close() error { return nil }
 
 type simATRTransport struct {
 	requests []qcom.Request
-	appState qcom.ApplicationState
+	appState uim.AppState
 	atr      []byte
 	atrErr   error
 }
@@ -260,11 +262,11 @@ type simATRTransport struct {
 func (t *simATRTransport) Do(_ context.Context, req qcom.Request) (qcom.Response, error) {
 	t.requests = append(t.requests, req)
 	switch {
-	case req.Service == qcom.ServiceUIM && req.MessageID == qcom.MessageGetCardStatus:
+	case req.Service == uim.Service && req.MessageID == uim.MessageGetCardStatus:
 		status := make([]byte, 8)
 		status = append(status, 1)
-		status = append(status, byte(qcom.CardStatePresent), 0, 0, 0, 0, 1)
-		status = append(status, byte(qcom.ApplicationTypeUSIM), byte(t.appState))
+		status = append(status, byte(uim.CardStatePresent), 0, 0, 0, 0, 1)
+		status = append(status, byte(uim.AppTypeUSIM), byte(t.appState))
 		status = append(status, make([]byte, 12)...)
 		return qcom.Response{
 			Service: req.Service, ClientID: req.ClientID, TransactionID: req.TransactionID, MessageID: req.MessageID,
@@ -273,7 +275,7 @@ func (t *simATRTransport) Do(_ context.Context, req qcom.Request) (qcom.Response
 				tlv.Bytes(0x10, status),
 			},
 		}, nil
-	case req.Service == qcom.ServiceUIM && req.MessageID == qcom.MessageGetATR:
+	case req.Service == uim.Service && req.MessageID == uim.MessageGetATR:
 		if t.atrErr != nil {
 			return qcom.Response{}, t.atrErr
 		}
@@ -300,7 +302,7 @@ func TestSIMInfoReadsIndependentATR(t *testing.T) {
 	errATR := errors.New("ATR unavailable")
 	tests := []struct {
 		name      string
-		appState  qcom.ApplicationState
+		appState  uim.AppState
 		atr       []byte
 		atrErr    error
 		wantState SIMState
@@ -308,21 +310,21 @@ func TestSIMInfoReadsIndependentATR(t *testing.T) {
 	}{
 		{
 			name:      "locked SIM",
-			appState:  qcom.ApplicationStatePIN1OrUPINRequired,
+			appState:  uim.AppStatePIN1OrUpinReq,
 			atr:       []byte{0x3B, 0x80, 0x81, 0x2F, 0x82, 0xAC},
 			wantState: SIMStateLocked,
 			wantATR:   []byte{0x3B, 0x80, 0x81, 0x2F, 0x82, 0xAC},
 		},
 		{
 			name:      "ready SIM",
-			appState:  qcom.ApplicationStateReady,
+			appState:  uim.AppStateReady,
 			atr:       []byte{0x3B, 0x00},
 			wantState: SIMStateReady,
 			wantATR:   []byte{0x3B, 0x00},
 		},
 		{
 			name:      "ATR unavailable",
-			appState:  qcom.ApplicationStatePIN1OrUPINRequired,
+			appState:  uim.AppStatePIN1OrUpinReq,
 			atrErr:    errATR,
 			wantState: SIMStateLocked,
 		},
@@ -348,7 +350,7 @@ func TestSIMInfoReadsIndependentATR(t *testing.T) {
 			}
 			atrCalls := 0
 			for _, req := range transport.requests {
-				if req.Service == qcom.ServiceUIM && req.MessageID == qcom.MessageGetATR {
+				if req.Service == uim.Service && req.MessageID == uim.MessageGetATR {
 					atrCalls++
 				}
 			}
@@ -363,7 +365,7 @@ func TestSIMInfoFromCardStatus(t *testing.T) {
 	rawICCID := []byte{0x98, 0x68, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0}
 	tests := []struct {
 		name       string
-		appState   qcom.ApplicationState
+		appState   uim.AppState
 		metadata   SIMInfo
 		metadataID string
 		want       SIMInfo
@@ -371,18 +373,18 @@ func TestSIMInfoFromCardStatus(t *testing.T) {
 	}{
 		{
 			name:     "refreshing USIM does not read files",
-			appState: qcom.ApplicationStateDetected,
+			appState: uim.AppStateDetected,
 			want:     SIMInfo{State: SIMStateUnknown, Slot: 1, PINRetries: 3, PUKRetries: 10},
 		},
 		{
 			name:     "ready USIM reads only ICCID",
-			appState: qcom.ApplicationStateReady,
+			appState: uim.AppStateReady,
 			want:     SIMInfo{State: SIMStateReady, Slot: 1, ICCID: "8986000000000000000", PINRetries: 3, PUKRetries: 10},
 			wantRead: true,
 		},
 		{
 			name:       "ready USIM applies cached metadata",
-			appState:   qcom.ApplicationStateReady,
+			appState:   uim.AppStateReady,
 			metadataID: "8986000000000000000",
 			metadata: SIMInfo{
 				ICCID: "8986000000000000000", IMSI: "310260000000000",
@@ -407,9 +409,9 @@ func TestSIMInfoFromCardStatus(t *testing.T) {
 			backend.metadataKey = tt.metadataID
 			backend.metadata = tt.metadata
 			status := qcom.CardStatus{Cards: []qcom.Card{{
-				State: qcom.CardStatePresent,
+				State: uim.CardStatePresent,
 				Applications: []qcom.CardApplication{{
-					Type: qcom.ApplicationTypeUSIM, State: tt.appState, PIN1Retries: 3, PUK1Retries: 10,
+					Type: uim.AppTypeUSIM, State: tt.appState, PIN1Retries: 3, PUK1Retries: 10,
 				}},
 			}}}
 
@@ -440,8 +442,8 @@ func TestSIMSlotsFromStatus(t *testing.T) {
 		{
 			name: "preserves ATR without trusting modem classification",
 			status: qcom.SlotStatus{Slots: []qcom.Slot{{
-				PhysicalCardStatus: qcom.PhysicalCardStatePresent,
-				PhysicalSlotStatus: qcom.SlotStateActive,
+				PhysicalCardStatus: uim.PhysicalCardStatePresent,
+				PhysicalSlotStatus: uim.PhysicalSlotStateActive,
 				ATR:                []byte{0x3B, 0x80, 0x81, 0x2F, 0x82, 0xAC},
 				IsEUICC:            true,
 			}}},

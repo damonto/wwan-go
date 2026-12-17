@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/ctl"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
 )
 
 type poolDialer struct {
@@ -78,7 +80,7 @@ func TestDirectPoolSynchronizesNewCoreOnce(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := t.Context()
 			conn := newAsyncDeadlineConn()
-			conn.frames <- controlResultFrame(1, qcom.MessageCTLSync)
+			conn.frames <- controlResultFrame(1, ctl.MessageSync)
 			pool := new(directPool)
 			dialer := fakeDialer{conn: conn}
 
@@ -164,13 +166,13 @@ func TestDirectPoolGroupsLeasesByDevice(t *testing.T) {
 	if data5a.transportCore == data6.transportCore {
 		t.Fatal("different devices shared the QMI transport core")
 	}
-	if got, want := data5a.nextTransactionID(qcom.ServiceUIM), uint16(1); got != want {
+	if got, want := data5a.nextTransactionID(uim.Service), uint16(1); got != want {
 		t.Fatalf("DATA5 first transaction ID = %d, want %d", got, want)
 	}
-	if got, want := data5b.nextTransactionID(qcom.ServiceUIM), uint16(2); got != want {
+	if got, want := data5b.nextTransactionID(uim.Service), uint16(2); got != want {
 		t.Fatalf("DATA5 second transaction ID = %d, want %d", got, want)
 	}
-	if got, want := data6.nextTransactionID(qcom.ServiceUIM), uint16(1); got != want {
+	if got, want := data6.nextTransactionID(uim.Service), uint16(1); got != want {
 		t.Fatalf("DATA6 first transaction ID = %d, want %d", got, want)
 	}
 
@@ -217,11 +219,11 @@ func TestDirectPoolCloseRemovesOnlyLeaseSubscriptions(t *testing.T) {
 	// The pool lifecycle is under test here; suppress the wire reader so the
 	// synthetic connection does not terminate both subscriptions with EOF.
 	first.readOnce.Do(func() {})
-	firstIndications, err := first.Indications(ctx, qcom.ServiceUIM, 1, qcom.MessageGetCardStatus)
+	firstIndications, err := first.Indications(ctx, uim.Service, 1, uim.MessageGetCardStatus)
 	if err != nil {
 		t.Fatalf("first Indications() error = %v", err)
 	}
-	secondIndications, err := second.Indications(ctx, qcom.ServiceUIM, 2, qcom.MessageGetCardStatus)
+	secondIndications, err := second.Indications(ctx, uim.Service, 2, uim.MessageGetCardStatus)
 	if err != nil {
 		t.Fatalf("second Indications() error = %v", err)
 	}
@@ -230,7 +232,7 @@ func TestDirectPoolCloseRemovesOnlyLeaseSubscriptions(t *testing.T) {
 		t.Fatalf("first Close() error = %v", err)
 	}
 	assertQMIChannelClosed(t, firstIndications)
-	if _, err := first.Indications(ctx, qcom.ServiceUIM, 1, qcom.MessageGetCardStatus); err == nil {
+	if _, err := first.Indications(ctx, uim.Service, 1, uim.MessageGetCardStatus); err == nil {
 		t.Fatal("closed lease Indications() error = nil")
 	}
 	first.mu.Lock()

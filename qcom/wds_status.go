@@ -2,65 +2,29 @@ package qcom
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"net"
 	"slices"
 	"time"
 
-	"github.com/damonto/wwan-go/qcom/tlv"
-)
-
-// WDSConnectionStatus is the current state of a WDS packet-data connection.
-type WDSConnectionStatus uint8
-
-const (
-	WDSConnectionStatusDisconnected   WDSConnectionStatus = 0x01
-	WDSConnectionStatusConnected      WDSConnectionStatus = 0x02
-	WDSConnectionStatusSuspended      WDSConnectionStatus = 0x03
-	WDSConnectionStatusAuthenticating WDSConnectionStatus = 0x04
-)
-
-// WDSIPFamilyPreference is the IP family reported for a packet-data call.
-type WDSIPFamilyPreference uint8
-
-const (
-	WDSIPFamilyPreferenceNonIP       WDSIPFamilyPreference = 0x02
-	WDSIPFamilyPreferenceIPv4        WDSIPFamilyPreference = 0x04
-	WDSIPFamilyPreferenceIPv6        WDSIPFamilyPreference = 0x06
-	WDSIPFamilyPreferenceUnspecified WDSIPFamilyPreference = 0x08
-)
-
-// WDSTechnologyName identifies the logical WDS technology carrying a call.
-type WDSTechnologyName int16
-
-const (
-	WDSTechnologyNameCDMA              WDSTechnologyName = -32767
-	WDSTechnologyNameUMTS              WDSTechnologyName = -32764
-	WDSTechnologyNameWLANLocalBreakout WDSTechnologyName = -32736
-	WDSTechnologyNameIWLANS2B          WDSTechnologyName = -32735
-	WDSTechnologyNameEPC               WDSTechnologyName = -30592
-	WDSTechnologyNameEMBMS             WDSTechnologyName = -30590
-	WDSTechnologyNameNonIP             WDSTechnologyName = -30588
-	WDSTechnologyNameModemLinkLocal    WDSTechnologyName = -30584
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
 
 // WDSPacketServiceStatus contains connection state and optional addressing
 // information returned by Get Packet Service Status or its indication.
 type WDSPacketServiceStatus struct {
-	ConnectionStatus          WDSConnectionStatus
+	ConnectionStatus          wds.ConnectionStatus
 	ReconfigurationRequired   bool
-	IPFamily                  WDSIPFamilyPreference
+	IPFamily                  wds.IPFamilyPreference
 	IPFamilyKnown             bool
-	Technology                WDSTechnologyName
+	Technology                wds.TechnologyName
 	TechnologyKnown           bool
 	BearerID                  uint8
 	BearerIDKnown             bool
 	XLATCapable               bool
 	XLATCapableKnown          bool
 	ChangedIPConfiguration    WDSRuntimeSettingsMask
-	CallEndReason             WDSCallEndReason
+	CallEndReason             wds.CallEndReason
 	CallEndReasonKnown        bool
 	VerboseCallEndReason      WDSVerboseCallEndReason
 	VerboseCallEndReasonKnown bool
@@ -74,289 +38,96 @@ type WDSPacketServiceEvent struct {
 	RefreshError error
 }
 
-type WDSGetPacketServiceStatusRequest struct {
-	ClientID      uint8
-	TransactionID uint16
-	Timeout       time.Duration
-	IPConfigMask  WDSRuntimeSettingsMask
-}
-
-func (r WDSGetPacketServiceStatusRequest) Request() Request {
-	var tlvs tlv.TLVs
-	if r.IPConfigMask != 0 {
-		tlvs = append(tlvs, tlv.Uint(0x10, uint32(r.IPConfigMask)))
-	}
-	return Request{
-		Service:       ServiceWDS,
-		ClientID:      r.ClientID,
-		TransactionID: r.TransactionID,
-		MessageID:     MessageWDSGetPacketServiceStatus,
-		Timeout:       r.Timeout,
-		TLVs:          tlvs,
-	}
-}
-
-type WDSIndicationRegisterConfig struct {
-	SuppressPacketService *bool
-	ExtendedIPConfig      *bool
-	ProfileChanges        *bool
-}
-
-type WDSIndicationRegisterRequest struct {
-	ClientID      uint8
-	TransactionID uint16
-	Timeout       time.Duration
-	Config        WDSIndicationRegisterConfig
-}
-
-func (r WDSIndicationRegisterRequest) Request() Request {
-	var tlvs tlv.TLVs
-	if r.Config.SuppressPacketService != nil {
-		tlvs = append(tlvs, tlv.Uint(0x11, boolByte(*r.Config.SuppressPacketService)))
-	}
-	if r.Config.ExtendedIPConfig != nil {
-		tlvs = append(tlvs, tlv.Uint(0x12, boolByte(*r.Config.ExtendedIPConfig)))
-	}
-	if r.Config.ProfileChanges != nil {
-		tlvs = append(tlvs, tlv.Uint(0x19, boolByte(*r.Config.ProfileChanges)))
-	}
-	return Request{
-		Service:       ServiceWDS,
-		ClientID:      r.ClientID,
-		TransactionID: r.TransactionID,
-		MessageID:     MessageWDSIndicationRegister,
-		Timeout:       r.Timeout,
-		TLVs:          tlvs,
-	}
-}
-
-type wdsGetPacketServiceStatusResponse WDSPacketServiceStatus
-
-func (r *wdsGetPacketServiceStatusResponse) UnmarshalTLVs(tlvs tlv.TLVs) error {
-	*r = wdsGetPacketServiceStatusResponse{}
-	value, ok := tlv.Value(tlvs, 0x01)
-	if !ok {
-		return errors.New("parsing QMI WDS packet service status: connection status TLV missing")
-	}
-	if len(value) != 1 {
-		return fmt.Errorf("parsing QMI WDS packet service status: connection status TLV length %d, want 1", len(value))
-	}
-	status := WDSPacketServiceStatus{ConnectionStatus: WDSConnectionStatus(value[0])}
-	if value, ok := tlv.Value(tlvs, 0x10); ok {
-		if len(value) != 1 {
-			return fmt.Errorf("parsing QMI WDS packet service status: IP family TLV length %d, want 1", len(value))
-		}
-		status.IPFamily = WDSIPFamilyPreference(value[0])
-		status.IPFamilyKnown = true
-		if status.IPFamily == WDSIPFamilyPreferenceIPv4 || status.IPFamily == WDSIPFamilyPreferenceIPv6 {
-			status.Runtime.IPFamily = WDSIPFamily(status.IPFamily)
-		}
-	}
-	if err := status.Runtime.unmarshalPacketTLVs(tlvs, wdsPacketRuntimeResponseTLVs); err != nil {
-		return err
-	}
-	*r = wdsGetPacketServiceStatusResponse(status)
-	return nil
-}
-
-type wdsPacketServiceIndication WDSPacketServiceStatus
-
-func (i *wdsPacketServiceIndication) UnmarshalTLVs(tlvs tlv.TLVs) error {
-	*i = wdsPacketServiceIndication{}
-	value, ok := tlv.Value(tlvs, 0x01)
-	if !ok {
-		return errors.New("parsing QMI WDS packet service indication: status TLV missing")
-	}
-	if len(value) != 2 {
-		return fmt.Errorf("parsing QMI WDS packet service indication: status TLV length %d, want 2", len(value))
-	}
+func packetStatus(raw *wds.PktSrvcStatusIndication) (WDSPacketServiceStatus, error) {
 	status := WDSPacketServiceStatus{
-		ConnectionStatus:        WDSConnectionStatus(value[0]),
-		ReconfigurationRequired: value[1] == 1,
+		ConnectionStatus:        raw.Status.ConnectionStatus,
+		ReconfigurationRequired: raw.Status.ReconfigurationRequired != 0,
 	}
-	if value, ok := tlv.Value(tlvs, 0x10); ok {
-		if len(value) != 2 {
-			return fmt.Errorf("parsing QMI WDS packet service indication: call end reason TLV length %d, want 2", len(value))
-		}
-		status.CallEndReason = WDSCallEndReason(binary.LittleEndian.Uint16(value[:2]))
-		status.CallEndReasonKnown = true
-	}
-	if value, ok := tlv.Value(tlvs, 0x11); ok {
-		if len(value) != 4 {
-			return fmt.Errorf("parsing QMI WDS packet service indication: verbose call end reason TLV length %d, want 4", len(value))
-		}
-		status.VerboseCallEndReason = WDSVerboseCallEndReason{
-			Type:   WDSVerboseCallEndReasonType(binary.LittleEndian.Uint16(value[:2])),
-			Reason: int16(binary.LittleEndian.Uint16(value[2:4])),
-		}
-		status.VerboseCallEndReasonKnown = true
-	}
-	if value, ok := tlv.Value(tlvs, 0x12); ok {
-		if len(value) != 1 {
-			return fmt.Errorf("parsing QMI WDS packet service indication: IP family TLV length %d, want 1", len(value))
-		}
-		status.IPFamily = WDSIPFamilyPreference(value[0])
+	if v := raw.IPFamily; v != nil {
+		status.IPFamily = wds.IPFamilyPreference(*v)
 		status.IPFamilyKnown = true
-		if status.IPFamily == WDSIPFamilyPreferenceIPv4 || status.IPFamily == WDSIPFamilyPreferenceIPv6 {
-			status.Runtime.IPFamily = WDSIPFamily(status.IPFamily)
+		if status.IPFamily == wds.IPFamilyPrefIPv4 || status.IPFamily == wds.IPFamilyPrefIPv6 {
+			status.Runtime.IPFamily = *v
 		}
 	}
-	if value, ok := tlv.Value(tlvs, 0x13); ok {
-		if len(value) != 2 {
-			return fmt.Errorf("parsing QMI WDS packet service indication: technology name TLV length %d, want 2", len(value))
-		}
-		status.Technology = WDSTechnologyName(int16(binary.LittleEndian.Uint16(value[:2])))
+	if v := raw.TechName; v != nil {
 		status.TechnologyKnown = true
+		status.Technology = *v
 	}
-	if value, ok := tlv.Value(tlvs, 0x14); ok {
-		if len(value) != 1 {
-			return fmt.Errorf("parsing QMI WDS packet service indication: bearer ID TLV length %d, want 1", len(value))
-		}
-		status.BearerID = value[0]
+	if v := raw.BearerID; v != nil {
 		status.BearerIDKnown = true
+		status.BearerID = *v
 	}
-	if value, ok := tlv.Value(tlvs, 0x15); ok {
-		if len(value) != 1 {
-			return fmt.Errorf("parsing QMI WDS packet service indication: XLAT capability TLV length %d, want 1", len(value))
-		}
-		status.XLATCapable = value[0] == 1
+	if v := raw.XlatCapable; v != nil {
 		status.XLATCapableKnown = true
+		status.XLATCapable = *v != 0
 	}
-	if value, ok := tlv.Value(tlvs, 0x16); ok {
-		if len(value) != 4 {
-			return fmt.Errorf("parsing QMI WDS packet service indication: changed IP configuration TLV length %d, want 4", len(value))
-		}
-		status.ChangedIPConfiguration = WDSRuntimeSettingsMask(binary.LittleEndian.Uint32(value[:4]))
+	if v := raw.ChangedIPConfigMask; v != nil {
+		status.ChangedIPConfiguration = WDSRuntimeSettingsMask(*v)
 	}
-	if err := status.Runtime.unmarshalPacketTLVs(tlvs, wdsPacketRuntimeIndicationTLVs); err != nil {
-		return err
+	if v := raw.CallEndReason; v != nil {
+		status.CallEndReasonKnown = true
+		status.CallEndReason = *v
 	}
-	*i = wdsPacketServiceIndication(status)
-	return nil
-}
-
-type wdsPacketRuntimeTLVs struct {
-	ipv4       byte
-	ipv6       byte
-	gateway4   byte
-	netmask4   byte
-	gateway6   byte
-	dns4First  byte
-	dns4Second byte
-	dns6First  byte
-	dns6Second byte
-	mtu        byte
-}
-
-var (
-	wdsPacketRuntimeResponseTLVs   = wdsPacketRuntimeTLVs{ipv4: 0x11, ipv6: 0x12, gateway4: 0x13, netmask4: 0x14, gateway6: 0x15, dns4First: 0x16, dns4Second: 0x17, dns6First: 0x18, dns6Second: 0x19, mtu: 0x1A}
-	wdsPacketRuntimeIndicationTLVs = wdsPacketRuntimeTLVs{ipv4: 0x17, ipv6: 0x18, gateway4: 0x19, netmask4: 0x1A, gateway6: 0x1B, dns4First: 0x1C, dns4Second: 0x1D, dns6First: 0x1E, dns6Second: 0x1F, mtu: 0x20}
-)
-
-func (r *WDSRuntimeSettings) unmarshalPacketTLVs(tlvs tlv.TLVs, kinds wdsPacketRuntimeTLVs) error {
-	if value, ok := tlv.Value(tlvs, kinds.ipv4); ok {
-		if len(value) != 4 {
-			return fmt.Errorf("parsing QMI WDS packet service status: IPv4 address TLV length %d, want 4", len(value))
-		}
-		r.LocalIPv4 = qmiIPv4(value)
+	if v := raw.VerboseCallEndReason; v != nil {
+		status.VerboseCallEndReasonKnown = true
+		status.VerboseCallEndReason = verboseReason(v)
 	}
-	if value, ok := tlv.Value(tlvs, kinds.ipv6); ok {
-		if len(value) != 17 {
-			return fmt.Errorf("parsing QMI WDS packet service status: IPv6 address TLV length %d, want 17", len(value))
-		}
-		r.LocalIPv6 = slices.Clone(value[:16])
-		r.IPv6PrefixLength = value[16]
-	}
-	if value, ok := tlv.Value(tlvs, kinds.gateway4); ok {
-		if len(value) != 4 {
-			return fmt.Errorf("parsing QMI WDS packet service status: IPv4 gateway TLV length %d, want 4", len(value))
-		}
-		r.IPv4Gateway = qmiIPv4(value)
-	}
-	if value, ok := tlv.Value(tlvs, kinds.netmask4); ok {
-		if len(value) != 4 {
-			return fmt.Errorf("parsing QMI WDS packet service status: IPv4 netmask TLV length %d, want 4", len(value))
-		}
-		r.IPv4SubnetMask = qmiIPv4(value)
-	}
-	if value, ok := tlv.Value(tlvs, kinds.gateway6); ok {
-		if len(value) != 17 {
-			return fmt.Errorf("parsing QMI WDS packet service status: IPv6 gateway TLV length %d, want 17", len(value))
-		}
-		r.IPv6Gateway = slices.Clone(value[:16])
-	}
-	for _, kind := range []byte{kinds.dns4First, kinds.dns4Second} {
-		if value, ok := tlv.Value(tlvs, kind); ok {
-			if len(value) != 4 {
-				return fmt.Errorf("parsing QMI WDS packet service status: IPv4 DNS address TLV length %d, want 4", len(value))
-			}
-			r.DNS = append(r.DNS, qmiIPv4(value))
-		}
-	}
-	for _, kind := range []byte{kinds.dns6First, kinds.dns6Second} {
-		if value, ok := tlv.Value(tlvs, kind); ok {
-			if len(value) != net.IPv6len {
-				return fmt.Errorf("parsing QMI WDS packet service status: IPv6 DNS address TLV length %d, want %d", len(value), net.IPv6len)
-			}
-			r.DNS = append(r.DNS, slices.Clone(value[:net.IPv6len]))
-		}
-	}
-	if value, ok := tlv.Value(tlvs, kinds.mtu); ok {
-		if len(value) != 4 {
-			return fmt.Errorf("parsing QMI WDS packet service status: MTU TLV length %d, want 4", len(value))
-		}
-		r.MTU = binary.LittleEndian.Uint32(value[:4])
-	}
-	r.DNS = uniqueWDSIPs(r.DNS)
-	return nil
-}
-
-type wdsExtendedIPConfigIndication struct {
-	Changed WDSRuntimeSettingsMask
-}
-
-func (i *wdsExtendedIPConfigIndication) UnmarshalTLVs(tlvs tlv.TLVs) error {
-	*i = wdsExtendedIPConfigIndication{}
-	value, ok := tlv.Value(tlvs, 0x10)
-	if !ok {
-		return nil
-	}
-	if len(value) != 4 {
-		return fmt.Errorf("parsing QMI WDS extended IP configuration: changed mask TLV length %d, want 4", len(value))
-	}
-	i.Changed = WDSRuntimeSettingsMask(binary.LittleEndian.Uint32(value[:4]))
-	return nil
-}
-
-// WDSPacketServiceStatus reads the status associated with the Client's WDS
-// control point. Stateful PDN users should prefer PDNSession.Status.
-func (c *Client) WDSPacketServiceStatus(ctx context.Context, mask WDSRuntimeSettingsMask) (WDSPacketServiceStatus, error) {
-	var status WDSPacketServiceStatus
-	err := c.withServiceClient(ctx, ServiceWDS, func(clientID uint8) error {
-		var err error
-		status, err = c.wdsPacketServiceStatus(ctx, clientID, mask, DefaultRequestTimeout)
-		return err
+	err := status.Runtime.addresses(&wds.GetRuntimeSettingsResponse{
+		IPv4AddressPreference:             raw.IPv4Address,
+		IPv6Addr:                          raw.IPv6Addr,
+		IPv4GatewayAddr:                   raw.IPv4GatewayAddr,
+		IPv4SubnetMask:                    raw.IPv4SubnetMask,
+		IPv6GatewayAddr:                   raw.IPv6GatewayAddr,
+		PrimaryDNSIPv4AddressPreference:   raw.PrimaryDNSIPv4Address,
+		SecondaryDNSIPv4AddressPreference: raw.SecondaryDNSIPv4Address,
+		PrimaryDNSIPv6Address:             raw.PrimaryDNSIPv6Address,
+		SecondaryDNSIPv6Address:           raw.SecondaryDNSIPv6Address,
+		MTU:                               raw.MTU,
+		OperatorReservedPCO:               raw.OperatorReservedPCO,
 	})
-	if err != nil {
-		return WDSPacketServiceStatus{}, fmt.Errorf("reading QMI WDS packet service status: %w", err)
-	}
-	return status, nil
+	return status, err
+}
+
+func packetStatusResponse(raw *wds.GetPktSrvcStatusResponse) (WDSPacketServiceStatus, error) {
+	return packetStatus(&wds.PktSrvcStatusIndication{
+		Status:                  wds.PacketServiceStatusType{ConnectionStatus: raw.ConnectionStatus},
+		IPFamily:                (*wds.IPFamily)(raw.IPFamily),
+		IPv4Address:             raw.IPv4Address,
+		IPv6Addr:                raw.IPv6Addr,
+		IPv4GatewayAddr:         raw.IPv4GatewayAddr,
+		IPv4SubnetMask:          raw.IPv4SubnetMask,
+		IPv6GatewayAddr:         raw.IPv6GatewayAddr,
+		PrimaryDNSIPv4Address:   raw.PrimaryDNSIPv4Address,
+		SecondaryDNSIPv4Address: raw.SecondaryDNSIPv4Address,
+		PrimaryDNSIPv6Address:   raw.PrimaryDNSIPv6Address,
+		SecondaryDNSIPv6Address: raw.SecondaryDNSIPv6Address,
+		MTU:                     raw.MTU,
+		OperatorReservedPCO:     raw.OperatorReservedPCO,
+	})
 }
 
 func (c *Client) wdsPacketServiceStatus(ctx context.Context, clientID uint8, mask WDSRuntimeSettingsMask, timeout time.Duration) (WDSPacketServiceStatus, error) {
-	req := WDSGetPacketServiceStatusRequest{ClientID: clientID, Timeout: timeout, IPConfigMask: mask}.Request()
-	resp, err := c.requestServiceWithTimeout(ctx, req.Service, req.ClientID, req.MessageID, req.TLVs, req.Timeout)
+	var req wds.GetPktSrvcStatusRequest
+	if mask != 0 {
+		req.IPConfigReqMask = new(uint32(mask))
+	}
+	values, err := req.MarshalTLVs()
+	if err != nil {
+		return WDSPacketServiceStatus{}, err
+	}
+	resp, err := c.requestServiceWithTimeout(ctx, wds.Service, clientID, wds.MessageGetPktSrvcStatus, values, timeout)
 	if err != nil {
 		return WDSPacketServiceStatus{}, err
 	}
 	if err := resultOK(resp); err != nil {
 		return WDSPacketServiceStatus{}, err
 	}
-	var parsed wdsGetPacketServiceStatusResponse
+	var parsed wds.GetPktSrvcStatusResponse
 	if err := parsed.UnmarshalTLVs(resp.TLVs); err != nil {
 		return WDSPacketServiceStatus{}, err
 	}
-	return WDSPacketServiceStatus(parsed), nil
+	return packetStatusResponse(&parsed)
 }
 
 // Status reads the current state and refreshes negotiated runtime settings for
@@ -379,7 +150,7 @@ func (s *PDNSession) Status(ctx context.Context) (WDSPacketServiceStatus, error)
 	if err != nil {
 		return WDSPacketServiceStatus{}, fmt.Errorf("reading QMI WDS packet service status: %w", err)
 	}
-	if status.ConnectionStatus == WDSConnectionStatusConnected {
+	if status.ConnectionStatus == wds.ConnectionStatusConnected {
 		runtime, err := s.runtimeSettings(ctx, requested)
 		if err != nil {
 			return status, fmt.Errorf("refreshing QMI WDS runtime settings: %w", err)
@@ -411,12 +182,12 @@ func (s *PDNSession) WatchStatus(ctx context.Context) (<-chan WDSPacketServiceEv
 		cancel()
 		return nil, err
 	}
-	statuses, err := transport.Indications(watchCtx, ServiceWDS, clientID, MessageWDSGetPacketServiceStatus)
+	statuses, err := transport.Indications(watchCtx, wds.Service, clientID, wds.MessageGetPktSrvcStatus)
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("watching QMI WDS packet service status: %w", err)
 	}
-	extended, err := transport.Indications(watchCtx, ServiceWDS, clientID, MessageWDSExtendedIPConfig)
+	extended, err := transport.Indications(watchCtx, wds.Service, clientID, wds.MessageExtendedIPConfig)
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("watching QMI WDS extended IP configuration: %w", err)
@@ -437,7 +208,7 @@ func (s *PDNSession) WatchStatus(ctx context.Context) (<-chan WDSPacketServiceEv
 		defer close(out)
 		defer cancel()
 		defer s.releaseStatusIndications()
-		if !sendWDSPacketServiceEvent(watchCtx, out, WDSPacketServiceEvent{Status: initial}) {
+		if !sendWatch(watchCtx, s.client, out, WDSPacketServiceEvent{Status: initial}) {
 			return
 		}
 
@@ -449,12 +220,15 @@ func (s *PDNSession) WatchStatus(ctx context.Context) (<-chan WDSPacketServiceEv
 					statuses = nil
 					continue
 				}
-				var parsed wdsPacketServiceIndication
+				var parsed wds.PktSrvcStatusIndication
 				if err := parsed.UnmarshalTLVs(ind.TLVs); err != nil {
 					return
 				}
-				status := WDSPacketServiceStatus(parsed)
-				if status.ConnectionStatus == WDSConnectionStatusConnected &&
+				status, err := packetStatus(&parsed)
+				if err != nil {
+					return
+				}
+				if status.ConnectionStatus == wds.ConnectionStatusConnected &&
 					(!s.packetDataReady() || status.ReconfigurationRequired || status.ChangedIPConfiguration != 0) {
 					refreshed, refreshErr := s.Status(watchCtx)
 					if refreshErr == nil {
@@ -473,18 +247,20 @@ func (s *PDNSession) WatchStatus(ctx context.Context) (<-chan WDSPacketServiceEv
 					extended = nil
 					continue
 				}
-				var parsed wdsExtendedIPConfigIndication
+				var parsed wds.ExtendedIPConfigIndication
 				if err := parsed.UnmarshalTLVs(ind.TLVs); err != nil {
 					return
 				}
 				status, refreshErr := s.Status(watchCtx)
 				status.ReconfigurationRequired = true
-				status.ChangedIPConfiguration = parsed.Changed
+				if parsed.ChangedIPConfig != nil {
+					status.ChangedIPConfiguration = WDSRuntimeSettingsMask(*parsed.ChangedIPConfig)
+				}
 				event = WDSPacketServiceEvent{Status: status, RefreshError: refreshErr}
 			case <-watchCtx.Done():
 				return
 			}
-			if !sendWDSPacketServiceEvent(watchCtx, out, event) {
+			if !sendWatch(watchCtx, s.client, out, event) {
 				return
 			}
 		}
@@ -540,16 +316,15 @@ func (s *PDNSession) setStatusIndications(ctx context.Context, enabled bool) err
 	if !ready {
 		return errors.New("configuring QMI WDS packet service indications: session is closed")
 	}
-	suppress := !enabled
-	req := WDSIndicationRegisterRequest{
-		ClientID: clientID,
-		Timeout:  timeout,
-		Config: WDSIndicationRegisterConfig{
-			SuppressPacketService: &suppress,
-			ExtendedIPConfig:      &enabled,
-		},
-	}.Request()
-	resp, err := s.client.requestServiceWithTimeout(ctx, req.Service, req.ClientID, req.MessageID, req.TLVs, req.Timeout)
+	req := wds.IndicationRegisterRequest{
+		SuppressPktSrvcInd:           new(boolByte(!enabled)),
+		ReportExtendedIPConfigChange: new(boolByte(enabled)),
+	}
+	values, err := req.MarshalTLVs()
+	if err != nil {
+		return err
+	}
+	resp, err := s.client.requestServiceWithTimeout(ctx, wds.Service, clientID, wds.MessageIndicationRegister, values, timeout)
 	if err != nil {
 		return fmt.Errorf("configuring QMI WDS packet service indications: %w", err)
 	}
@@ -566,7 +341,7 @@ func (s *PDNSession) applyPacketServiceStatus(status WDSPacketServiceStatus) {
 		return
 	}
 	s.connectionStatus = status.ConnectionStatus
-	if status.ConnectionStatus != WDSConnectionStatusConnected {
+	if status.ConnectionStatus != wds.ConnectionStatusConnected {
 		s.runtime = WDSRuntimeSettings{}
 		s.info = PDNInfo{}
 		return
@@ -618,13 +393,4 @@ func cloneWDSRuntimeSettings(settings WDSRuntimeSettings) WDSRuntimeSettings {
 func cloneWDSPacketServiceStatus(status WDSPacketServiceStatus) WDSPacketServiceStatus {
 	status.Runtime = cloneWDSRuntimeSettings(status.Runtime)
 	return status
-}
-
-func sendWDSPacketServiceEvent(ctx context.Context, out chan<- WDSPacketServiceEvent, event WDSPacketServiceEvent) bool {
-	select {
-	case out <- event:
-		return true
-	case <-ctx.Done():
-		return false
-	}
 }

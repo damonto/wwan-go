@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/damonto/wwan-go/qcom/idl/cat2"
 )
 
 func (c *Client) SendEnvelope(ctx context.Context, envelope []byte) (EnvelopeResponse, error) {
-	return c.sendCATEnvelope(ctx, envelope, envelopeCommandSMSPP)
+	return c.sendCATEnvelope(ctx, envelope, cat2.EnvelopeCmdTypeSMSPpDataDl)
 }
 
 func (c *Client) catClient(ctx context.Context) (ServiceType, uint8, error) {
@@ -66,8 +68,8 @@ func (c *Client) releaseCATClient(ctx context.Context, service ServiceType, clie
 
 func (c *Client) catServiceType(ctx context.Context) (ServiceType, error) {
 	if transport, ok := c.transport.(transportClientIDProvider); ok {
-		if _, err := c.transportClientIDLocked(ctx, transport, ServiceCAT2); err == nil {
-			return ServiceCAT2, nil
+		if _, err := c.transportClientIDLocked(ctx, transport, cat2.Service); err == nil {
+			return cat2.Service, nil
 		}
 		if _, err := c.transportClientIDLocked(ctx, transport, ServiceCAT); err == nil {
 			return ServiceCAT, nil
@@ -80,41 +82,14 @@ func (c *Client) catServiceType(ctx context.Context) (ServiceType, error) {
 		return 0, err
 	}
 	for _, version := range versions {
-		if version.Service == ServiceCAT2 {
-			return ServiceCAT2, nil
+		if ServiceType(version.QMISvcType) == cat2.Service {
+			return cat2.Service, nil
 		}
 	}
 	for _, version := range versions {
-		if version.Service == ServiceCAT {
+		if ServiceType(version.QMISvcType) == ServiceCAT {
 			return ServiceCAT, nil
 		}
 	}
 	return 0, errors.New("detecting QMI CAT service: CAT2/CAT service is not exposed")
-}
-
-// ServiceVersions returns the QMI services advertised by the device.
-func (c *Client) ServiceVersions(ctx context.Context) ([]ServiceVersion, error) {
-	if err := c.mu.LockContext(ctx); err != nil {
-		return nil, err
-	}
-	defer c.mu.Unlock()
-	if !c.isOpenLocked() {
-		return nil, errClientClosed
-	}
-	return c.serviceVersionsLocked(ctx)
-}
-
-func (c *Client) serviceVersionsLocked(ctx context.Context) ([]serviceVersion, error) {
-	resp, err := c.sendRequest(ctx, ServiceControl, 0, MessageGetVersionInfo, nil, DefaultRequestTimeout)
-	if err != nil {
-		return nil, err
-	}
-	if err := resultOK(resp); err != nil {
-		return nil, err
-	}
-	var versions ServiceVersionList
-	if err := versions.UnmarshalTLVs(resp.TLVs); err != nil {
-		return nil, err
-	}
-	return versions, nil
 }

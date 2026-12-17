@@ -5,64 +5,65 @@ import (
 	"fmt"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/dms"
 )
 
 func (b *Backend) SetPowerState(ctx context.Context, state PowerState) error {
-	var mode qcom.DMSOperatingMode
+	var mode dms.OperatingMode
 	switch state {
 	case PowerStateOff:
-		mode = qcom.DMSOperatingModeOffline
+		mode = dms.OpModeOffline
 	case PowerStateLow:
-		mode = qcom.DMSOperatingModeLowPower
+		mode = dms.OpModeLowPower
 	case PowerStateOn:
-		mode = qcom.DMSOperatingModeOnline
+		mode = dms.OpModeOnline
 	default:
 		return fmt.Errorf("setting power state: state %d is invalid", state)
 	}
-	if err := b.client.SetOperatingMode(ctx, mode); err != nil {
+	if _, err := qcom.Call(ctx, b.client, &dms.SetOperatingModeRequest{OperatingMode: mode}); err != nil {
 		return err
 	}
 	return nil
 }
 
 func (b *Backend) PowerState(ctx context.Context) (PowerState, error) {
-	info, err := b.client.OperatingModeInfo(ctx)
+	info, err := qcom.Call(ctx, b.client, &dms.GetOperatingModeRequest{})
 	if err != nil {
 		return PowerStateUnknown, err
 	}
-	return powerStateFromInfo(info), nil
+	return powerStateFromInfo(*info), nil
 }
 
 func (b *Backend) Reset(ctx context.Context) error {
 	b.ipaMu.Lock()
 	defer b.ipaMu.Unlock()
-	if err := b.client.DMSReset(ctx); err != nil {
+	if _, err := qcom.Call(ctx, b.client, &dms.ResetRequest{}); err != nil {
 		return err
 	}
 	clear(b.ipaReady)
 	return nil
 }
 
-func powerState(mode qcom.DMSOperatingMode) PowerState {
+func powerState(mode dms.OperatingMode) PowerState {
 	switch mode {
-	case qcom.DMSOperatingModeOnline:
+	case dms.OpModeOnline:
 		return PowerStateOn
-	case qcom.DMSOperatingModeLowPower,
-		qcom.DMSOperatingModePersistentLowPower,
-		qcom.DMSOperatingModeModeOnlyLowPower:
+	case dms.OpModeLowPower,
+		dms.OpModePersistentLowPower,
+		dms.OpModeModeOnlyLowPower:
 		return PowerStateLow
-	case qcom.DMSOperatingModeOffline, qcom.DMSOperatingModeShuttingDown:
+	case dms.OpModeOffline, dms.OpModeShuttingDown:
 		return PowerStateOff
 	default:
 		return PowerStateUnknown
 	}
 }
 
-func powerStateFromInfo(info qcom.DMSGetOperatingModeResponse) PowerState {
-	return effectivePowerState(info.Mode, info.HardwareRestrictedKnown && info.HardwareRestricted)
+func powerStateFromInfo(info dms.GetOperatingModeResponse) PowerState {
+	return effectivePowerState(info.OperatingMode, valueOrZero(info.HardwareControlledMode) != 0)
 }
 
-func effectivePowerState(mode qcom.DMSOperatingMode, restricted bool) PowerState {
+func effectivePowerState(mode dms.OperatingMode, restricted bool) PowerState {
 	state := powerState(mode)
 	if !restricted || state == PowerStateOff {
 		return state

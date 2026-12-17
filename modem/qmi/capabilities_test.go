@@ -6,6 +6,13 @@ import (
 	"testing"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/ctl"
+	"github.com/damonto/wwan-go/qcom/idl/dms"
+	"github.com/damonto/wwan-go/qcom/idl/nas"
+	"github.com/damonto/wwan-go/qcom/idl/sar"
+	"github.com/damonto/wwan-go/qcom/idl/voice"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
+	"github.com/damonto/wwan-go/qcom/idl/wms"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
 
@@ -30,15 +37,15 @@ func (*capabilityTransport) Close() error { return nil }
 func TestFeaturesFromVersions(t *testing.T) {
 	tests := []struct {
 		name     string
-		services []qcom.ServiceVersion
+		services []ctl.ServiceVersionType
 		want     Feature
 	}{
 		{name: "none"},
 		{
 			name: "advertised services only",
-			services: []qcom.ServiceVersion{
-				{Service: qcom.ServiceDMS}, {Service: qcom.ServiceWDS}, {Service: qcom.ServiceWMS},
-				{Service: qcom.ServiceVoice}, {Service: qcom.ServiceSAR}, {Service: qcom.ServiceNAS},
+			services: []ctl.ServiceVersionType{
+				{QMISvcType: uint8(dms.Service)}, {QMISvcType: uint8(wds.Service)}, {QMISvcType: uint8(wms.Service)},
+				{QMISvcType: uint8(voice.Service)}, {QMISvcType: uint8(sar.Service)}, {QMISvcType: uint8(nas.Service)},
 			},
 			want: FeatureFirmwareUpdate | FeatureFacilityLocks | FeatureProfileManagement |
 				FeatureInitialEPSBearer | FeatureSMS | FeatureUSSD | FeatureSAR |
@@ -64,7 +71,7 @@ func TestSetCapabilities(t *testing.T) {
 		{
 			name:         "sets a permanent preference then resets",
 			technologies: TechnologyLTE | TechnologyNR5GSA,
-			wantMessages: []qcom.MessageID{qcom.MessageNASSetSystemSelectionPreference, qcom.MessageDMSReset},
+			wantMessages: []qcom.MessageID{nas.MessageSetSystemSelectionPreference, dms.MessageReset},
 		},
 		{name: "rejects empty capabilities", wantErr: true},
 	}

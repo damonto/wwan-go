@@ -8,31 +8,32 @@ import (
 
 	"github.com/damonto/wwan-go/modem/contract"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
 
 func TestSIMPINStatus(t *testing.T) {
 	tests := []struct {
 		name    string
-		state   qcom.PINState
+		state   uim.PINState
 		lock    contract.SIMLock
 		enabled bool
 		known   bool
 	}{
-		{"disabled", qcom.PINStateDisabled, contract.SIMLockNone, false, true},
-		{"verified protection remains enabled", qcom.PINStateEnabledVerified, contract.SIMLockNone, true, true},
-		{"PIN", qcom.PINStateEnabledNotVerified, contract.SIMLockPIN, true, true},
-		{"PUK", qcom.PINStateBlocked, contract.SIMLockPUK, true, true},
-		{"permanent", qcom.PINStatePermanentlyBlocked, contract.SIMLockBlocked, true, true},
-		{"unknown", qcom.PINStateNotInitialized, contract.SIMLockUnknown, false, false},
+		{"disabled", uim.PINStateDisabled, contract.SIMLockNone, false, true},
+		{"verified protection remains enabled", uim.PINStateEnabledVerified, contract.SIMLockNone, true, true},
+		{"PIN", uim.PINStateEnabledNotVerified, contract.SIMLockPIN, true, true},
+		{"PUK", uim.PINStateBlocked, contract.SIMLockPUK, true, true},
+		{"permanent", uim.PINStatePermanentlyBlocked, contract.SIMLockBlocked, true, true},
+		{"unknown", uim.PINStateUnknown, contract.SIMLockUnknown, false, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			status := qcom.CardStatus{IndexGWPrimary: 0x0101, Cards: []qcom.Card{
-				{State: qcom.CardStatePresent, Applications: []qcom.CardApplication{{Type: qcom.ApplicationTypeUSIM, PIN1State: qcom.PINStateDisabled}}},
-				{State: qcom.CardStatePresent, Applications: []qcom.CardApplication{
-					{Type: qcom.ApplicationTypeISIM},
-					{Type: qcom.ApplicationTypeUSIM, PIN1State: tt.state, PIN1Retries: 2, PUK1Retries: 9},
+				{State: uim.CardStatePresent, Applications: []qcom.CardApplication{{Type: uim.AppTypeUSIM, PIN1State: uim.PINStateDisabled}}},
+				{State: uim.CardStatePresent, Applications: []qcom.CardApplication{
+					{Type: uim.AppTypeIsim},
+					{Type: uim.AppTypeUSIM, PIN1State: tt.state, PIN1Retries: 2, PUK1Retries: 9},
 				}},
 			}}
 			got := simPINStatus(status)
@@ -59,12 +60,12 @@ func TestUPINAndInvalidApplication(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			app := qcom.CardApplication{Type: qcom.ApplicationTypeUSIM, PIN1State: qcom.PINStateDisabled}
+			app := qcom.CardApplication{Type: uim.AppTypeUSIM, PIN1State: uim.PINStateDisabled}
 			if tt.upin {
 				app.UPINReplacesPIN1 = 1
 			}
 			got := simPINStatus(qcom.CardStatus{IndexGWPrimary: tt.index, Cards: []qcom.Card{{
-				State: qcom.CardStatePresent, UPINState: qcom.PINStateBlocked, UPUKRetries: 8,
+				State: uim.CardStatePresent, UPINState: uim.PINStateBlocked, UPUKRetries: 8,
 				Applications: []qcom.CardApplication{app},
 			}}})
 			if got.Lock != tt.want || got.Supported != tt.supported {
@@ -86,8 +87,8 @@ type pinTestTransport struct {
 }
 
 func (p *pinTestTransport) Do(_ context.Context, req qcom.Request) (qcom.Response, error) {
-	if req.MessageID == qcom.MessageGetCardStatus {
-		value := encodeSIMCardStatus(qcom.ApplicationStateReady)
+	if req.MessageID == uim.MessageGetCardStatus {
+		value := encodeSIMCardStatus(uim.AppStateReady)
 		// The final seven bytes are UPIN replacement, PIN1 state/retries and PIN2 state/retries.
 		if p.upin {
 			value[len(value)-7] = 1
@@ -112,12 +113,12 @@ func TestPINCommandsKeepRetryResultAndNeverReplay(t *testing.T) {
 		timeout bool
 		upin    bool
 	}{
-		{"verify", func(b *Backend) error { return b.SendPIN(context.Background(), "0123") }, qcom.MessageVerifyPIN, false, false},
-		{"unblock", func(b *Backend) error { return b.SendPUK(context.Background(), "01234567", "0123") }, qcom.MessageUnblockPIN, false, false},
-		{"enable", func(b *Backend) error { return b.EnablePIN(context.Background(), "0123", true) }, qcom.MessageSetPINProtection, false, false},
-		{"disable", func(b *Backend) error { return b.EnablePIN(context.Background(), "0123", false) }, qcom.MessageSetPINProtection, false, false},
-		{"change UPIN", func(b *Backend) error { return b.ChangePIN(context.Background(), "0123", "4567") }, qcom.MessageChangePIN, false, true},
-		{"timeout", func(b *Backend) error { return b.SendPIN(context.Background(), "0123") }, qcom.MessageVerifyPIN, true, false},
+		{"verify", func(b *Backend) error { return b.SendPIN(context.Background(), "0123") }, uim.MessageVerifyPIN, false, false},
+		{"unblock", func(b *Backend) error { return b.SendPUK(context.Background(), "01234567", "0123") }, uim.MessageUnblockPIN, false, false},
+		{"enable", func(b *Backend) error { return b.EnablePIN(context.Background(), "0123", true) }, uim.MessageSetPINProtection, false, false},
+		{"disable", func(b *Backend) error { return b.EnablePIN(context.Background(), "0123", false) }, uim.MessageSetPINProtection, false, false},
+		{"change UPIN", func(b *Backend) error { return b.ChangePIN(context.Background(), "0123", "4567") }, uim.MessageChangePIN, false, true},
+		{"timeout", func(b *Backend) error { return b.SendPIN(context.Background(), "0123") }, uim.MessageVerifyPIN, true, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -138,9 +139,9 @@ func TestPINCommandsKeepRetryResultAndNeverReplay(t *testing.T) {
 			if !reflect.DeepEqual(transport.writes, []qcom.MessageID{tt.message}) {
 				t.Fatalf("writes = %v", transport.writes)
 			}
-			id := qcom.PINIDPIN1
+			id := uim.PINIDPIN1
 			if tt.upin {
-				id = qcom.PINIDUniversal
+				id = uim.PINIDUniversal
 			}
 			if len(transport.values) == 0 || transport.values[0] != byte(id) {
 				t.Fatalf("PIN ID = %v", transport.values)
@@ -157,11 +158,11 @@ func TestPINCommandsKeepRetryResultAndNeverReplay(t *testing.T) {
 }
 
 func TestAbsentSIMWithoutProvisioningSession(t *testing.T) {
-	status := qcom.CardStatus{IndexGWPrimary: 0xffff, Cards: []qcom.Card{{State: qcom.CardStateAbsent}}}
+	status := qcom.CardStatus{IndexGWPrimary: 0xffff, Cards: []qcom.Card{{State: uim.CardStateAbsent}}}
 	if got := simStateFromCardStatus(status); got != SIMStateAbsent {
 		t.Fatalf("absent SIM = %v", got)
 	}
-	status.Cards[0].State = qcom.CardStatePresent
+	status.Cards[0].State = uim.CardStatePresent
 	if got := simStateFromCardStatus(status); got != SIMStateUnknown {
 		t.Fatalf("unprovisioned SIM = %v", got)
 	}

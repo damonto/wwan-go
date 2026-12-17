@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/ctl"
+	"github.com/damonto/wwan-go/qcom/idl/dms"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
 
@@ -30,10 +33,10 @@ func TestMarshalRequest(t *testing.T) {
 		{
 			name: "read transparent request",
 			req: qcom.Request{
-				Service:       qcom.ServiceUIM,
+				Service:       uim.Service,
 				ClientID:      7,
 				TransactionID: 3,
-				MessageID:     qcom.MessageReadTransparent,
+				MessageID:     uim.MessageReadTransparent,
 				TLVs: tlv.TLVs{
 					tlv.Bytes(0x01, []byte{0x06, 0x00}),
 					tlv.Bytes(0x02, []byte{0x07, 0x6F, 0x00}),
@@ -51,10 +54,10 @@ func TestMarshalRequest(t *testing.T) {
 		{
 			name: "authenticate request",
 			req: qcom.Request{
-				Service:       qcom.ServiceUIM,
+				Service:       uim.Service,
 				ClientID:      7,
 				TransactionID: 4,
-				MessageID:     qcom.MessageAuthenticate,
+				MessageID:     uim.MessageAuthenticate,
 				TLVs: tlv.TLVs{
 					tlv.Bytes(0x01, []byte{0x00, 0x00}),
 					tlv.Bytes(0x02, []byte{0x03, 0x04, 0x00, 0x10, 0x01, 0x10, 0x02}),
@@ -90,27 +93,27 @@ func TestMarshalRequestRejectsInvalidRequest(t *testing.T) {
 		{
 			name: "zero transaction",
 			req: qcom.Request{
-				Service:       qcom.ServiceUIM,
+				Service:       uim.Service,
 				ClientID:      7,
 				TransactionID: 0,
-				MessageID:     qcom.MessageReadTransparent,
+				MessageID:     uim.MessageReadTransparent,
 			},
 		},
 		{
 			name: "control client id",
 			req: qcom.Request{
-				Service:       qcom.ServiceControl,
+				Service:       ctl.Service,
 				ClientID:      1,
 				TransactionID: 1,
-				MessageID:     qcom.MessageGetVersionInfo,
+				MessageID:     ctl.MessageGetVersionInfo,
 			},
 		},
 		{
 			name: "control overflow",
 			req: qcom.Request{
-				Service:       qcom.ServiceControl,
+				Service:       ctl.Service,
 				TransactionID: 256,
-				MessageID:     qcom.MessageGetVersionInfo,
+				MessageID:     ctl.MessageGetVersionInfo,
 			},
 		},
 		{
@@ -140,15 +143,15 @@ func TestTransportDispatchWritesOrderedRequestsBeforeWaiting(t *testing.T) {
 		{
 			name: "responses in request order",
 			frames: [][]byte{
-				serviceResultFrame(1, qcom.MessageGetCardStatus),
-				serviceResultFrame(2, qcom.MessageGetSlotStatus),
+				serviceResultFrame(1, uim.MessageGetCardStatus),
+				serviceResultFrame(2, uim.MessageGetSlotsStatus),
 			},
 		},
 		{
 			name: "responses in reverse order",
 			frames: [][]byte{
-				serviceResultFrame(2, qcom.MessageGetSlotStatus),
-				serviceResultFrame(1, qcom.MessageGetCardStatus),
+				serviceResultFrame(2, uim.MessageGetSlotsStatus),
+				serviceResultFrame(1, uim.MessageGetCardStatus),
 			},
 		},
 	}
@@ -160,20 +163,20 @@ func TestTransportDispatchWritesOrderedRequestsBeforeWaiting(t *testing.T) {
 			defer transport.Close()
 
 			waitFirst, err := transport.Dispatch(t.Context(), qcom.Request{
-				Service:       qcom.ServiceUIM,
+				Service:       uim.Service,
 				ClientID:      7,
 				TransactionID: 1,
-				MessageID:     qcom.MessageGetCardStatus,
+				MessageID:     uim.MessageGetCardStatus,
 				Timeout:       time.Second,
 			})
 			if err != nil {
 				t.Fatalf("Dispatch(first) error = %v", err)
 			}
 			waitSecond, err := transport.Dispatch(t.Context(), qcom.Request{
-				Service:       qcom.ServiceUIM,
+				Service:       uim.Service,
 				ClientID:      7,
 				TransactionID: 2,
-				MessageID:     qcom.MessageGetSlotStatus,
+				MessageID:     uim.MessageGetSlotsStatus,
 				Timeout:       time.Second,
 			})
 			if err != nil {
@@ -190,10 +193,10 @@ func TestTransportDispatchWritesOrderedRequestsBeforeWaiting(t *testing.T) {
 			if err != nil {
 				t.Fatalf("wait second error = %v", err)
 			}
-			if first.TransactionID != 1 || first.MessageID != qcom.MessageGetCardStatus {
+			if first.TransactionID != 1 || first.MessageID != uim.MessageGetCardStatus {
 				t.Fatalf("first response = %+v", first)
 			}
-			if second.TransactionID != 2 || second.MessageID != qcom.MessageGetSlotStatus {
+			if second.TransactionID != 2 || second.MessageID != uim.MessageGetSlotsStatus {
 				t.Fatalf("second response = %+v", second)
 			}
 		})
@@ -215,10 +218,10 @@ func TestTransportEOFPreservesCause(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := New(tt.conn)
 			_, err := transport.Do(context.Background(), qcom.Request{
-				Service:       qcom.ServiceUIM,
+				Service:       uim.Service,
 				ClientID:      7,
 				TransactionID: 1,
-				MessageID:     qcom.MessageGetCardStatus,
+				MessageID:     uim.MessageGetCardStatus,
 			})
 			if !errors.Is(err, io.EOF) {
 				t.Fatalf("Do() error = %v, want io.EOF", err)
@@ -254,10 +257,10 @@ func TestTransportWriteFailureIsTerminal(t *testing.T) {
 			}
 			transport := New(conn)
 			_, err := transport.Do(context.Background(), qcom.Request{
-				Service:       qcom.ServiceUIM,
+				Service:       uim.Service,
 				ClientID:      7,
 				TransactionID: 1,
-				MessageID:     qcom.MessageGetCardStatus,
+				MessageID:     uim.MessageGetCardStatus,
 			})
 			if !errors.Is(err, tt.err) {
 				t.Fatalf("Do() error = %v, want %v", err, tt.err)
@@ -298,10 +301,10 @@ func TestTransportPreservesWriteFailureDuringCancellation(t *testing.T) {
 			result := make(chan error, 1)
 			go func() {
 				_, err := transport.Do(ctx, qcom.Request{
-					Service:       qcom.ServiceUIM,
+					Service:       uim.Service,
 					ClientID:      7,
 					TransactionID: 1,
-					MessageID:     qcom.MessageGetCardStatus,
+					MessageID:     uim.MessageGetCardStatus,
 					Timeout:       time.Minute,
 				})
 				result <- err
@@ -338,10 +341,10 @@ func TestTransportPreservesWriteFailureDuringCancellation(t *testing.T) {
 
 func TestMarshalRequestReturnsTLVError(t *testing.T) {
 	req := qcom.Request{
-		Service:       qcom.ServiceUIM,
+		Service:       uim.Service,
 		ClientID:      7,
 		TransactionID: 3,
-		MessageID:     qcom.MessageReadTransparent,
+		MessageID:     uim.MessageReadTransparent,
 		TLVs:          tlv.TLVs{{Type: 0x01, Len: 2, Value: []byte{0x01}}},
 	}
 
@@ -367,10 +370,10 @@ func TestResponseUnmarshalBinary(t *testing.T) {
 				0x02, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,
 				0x10, 0x02, 0x00, 0x90, 0x00,
 			},
-			service: qcom.ServiceUIM,
+			service: uim.Service,
 			client:  7,
 			txn:     3,
-			message: qcom.MessageReadTransparent,
+			message: uim.MessageReadTransparent,
 		},
 		{
 			name: "control response",
@@ -379,10 +382,10 @@ func TestResponseUnmarshalBinary(t *testing.T) {
 				0x01, 0x01, 0x00, 0xFF, 0x07, 0x00,
 				0x02, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,
 			},
-			service: qcom.ServiceControl,
+			service: ctl.Service,
 			client:  0,
 			txn:     1,
-			message: qcom.MessageInternalProxyOpen,
+			message: ctl.MessageInternalProxyOpen,
 		},
 	}
 
@@ -412,27 +415,27 @@ func TestResponseClassifiesMessageTypes(t *testing.T) {
 	}{
 		{
 			name:           "control response",
-			frame:          controlResultFrame(1, qcom.MessageCTLSync),
+			frame:          controlResultFrame(1, ctl.MessageSync),
 			wantResponse:   true,
 			wantIndication: false,
 		},
 		{
 			name:           "control indication",
-			frame:          controlIndicationFrame(0, qcom.MessageCTLSync),
+			frame:          controlIndicationFrame(0, ctl.MessageSync),
 			wantResponse:   false,
 			wantIndication: true,
 		},
 		{
 			name:           "service response",
-			frame:          serviceResultFrame(3, qcom.MessageReadTransparent),
+			frame:          serviceResultFrame(3, uim.MessageReadTransparent),
 			wantResponse:   true,
 			wantIndication: false,
 		},
 		{
 			name: "service indication",
 			frame: []byte{
-				0x01, 0x0C, 0x00, 0x80, byte(qcom.ServiceUIM), 0x07,
-				byte(qcom.MessageTypeIndication), 0x00, 0x00, byte(qcom.MessageSlotStatus), byte(qcom.MessageSlotStatus >> 8), 0x00, 0x00,
+				0x01, 0x0C, 0x00, 0x80, byte(uim.Service), 0x07,
+				byte(qcom.MessageTypeIndication), 0x00, 0x00, byte(uim.MessageSlotStatusChange), byte(uim.MessageSlotStatusChange >> 8), 0x00, 0x00,
 			},
 			wantResponse:   false,
 			wantIndication: true,
@@ -478,7 +481,7 @@ func TestTransportDispatchesIndications(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	indications, err := transport.Indications(ctx, qcom.ServiceUIM, 7, qcom.MessageSlotStatus)
+	indications, err := transport.Indications(ctx, uim.Service, 7, uim.MessageSlotStatusChange)
 	if err != nil {
 		t.Fatalf("Indications() error = %v", err)
 	}
@@ -486,10 +489,10 @@ func TestTransportDispatchesIndications(t *testing.T) {
 	results := make(chan error, 1)
 	go func() {
 		_, err := transport.Do(context.Background(), qcom.Request{
-			Service:       qcom.ServiceUIM,
+			Service:       uim.Service,
 			ClientID:      7,
 			TransactionID: 3,
-			MessageID:     qcom.MessageReadTransparent,
+			MessageID:     uim.MessageReadTransparent,
 			Timeout:       time.Second,
 		})
 		results <- err
@@ -510,7 +513,7 @@ func TestTransportDispatchesIndications(t *testing.T) {
 
 	select {
 	case ind := <-indications:
-		if ind.Service != qcom.ServiceUIM || ind.ClientID != 7 || ind.MessageID != qcom.MessageSlotStatus {
+		if ind.Service != uim.Service || ind.ClientID != 7 || ind.MessageID != uim.MessageSlotStatusChange {
 			t.Fatalf("indication = %+v, want slot status for client 7", ind)
 		}
 	case <-time.After(time.Second):
@@ -533,7 +536,7 @@ func TestTransportDoesNotDeliverControlIndicationAsResponse(t *testing.T) {
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			indications, err := transport.Indications(ctx, qcom.ServiceControl, 0, qcom.MessageCTLSync)
+			indications, err := transport.Indications(ctx, ctl.Service, 0, ctl.MessageSync)
 			if err != nil {
 				t.Fatalf("Indications() error = %v", err)
 			}
@@ -541,19 +544,19 @@ func TestTransportDoesNotDeliverControlIndicationAsResponse(t *testing.T) {
 			results := make(chan error, 1)
 			go func() {
 				_, err := transport.Do(context.Background(), qcom.Request{
-					Service:       qcom.ServiceControl,
+					Service:       ctl.Service,
 					TransactionID: 1,
-					MessageID:     qcom.MessageCTLSync,
+					MessageID:     ctl.MessageSync,
 					Timeout:       time.Second,
 				})
 				results <- err
 			}()
 			conn.waitWrites(t, 1)
 
-			conn.frames <- controlIndicationFrame(1, qcom.MessageCTLSync)
+			conn.frames <- controlIndicationFrame(1, ctl.MessageSync)
 			select {
 			case ind := <-indications:
-				if ind.Service != qcom.ServiceControl || ind.MessageID != qcom.MessageCTLSync {
+				if ind.Service != ctl.Service || ind.MessageID != ctl.MessageSync {
 					t.Fatalf("indication = %+v, want CTL sync", ind)
 				}
 			case err := <-results:
@@ -562,7 +565,7 @@ func TestTransportDoesNotDeliverControlIndicationAsResponse(t *testing.T) {
 				t.Fatal("timed out waiting for control indication")
 			}
 
-			conn.frames <- controlResultFrame(1, qcom.MessageCTLSync)
+			conn.frames <- controlResultFrame(1, ctl.MessageSync)
 			select {
 			case err := <-results:
 				if err != nil {
@@ -583,7 +586,7 @@ func TestTransportSkipsDirtyServiceMessageTypeFrames(t *testing.T) {
 		{
 			name: "unexpected service message type",
 			dirty: func() []byte {
-				frame := serviceResultFrame(99, qcom.MessageAuthenticate)
+				frame := serviceResultFrame(99, uim.MessageAuthenticate)
 				frame[6] = 0x80
 				return frame
 			}(),
@@ -592,14 +595,14 @@ func TestTransportSkipsDirtyServiceMessageTypeFrames(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			conn := &deadlineConn{read: bytes.NewReader(joinFrames(tt.dirty, serviceResultFrame(3, qcom.MessageReadTransparent)))}
+			conn := &deadlineConn{read: bytes.NewReader(joinFrames(tt.dirty, serviceResultFrame(3, uim.MessageReadTransparent)))}
 			transport := New(conn)
 
 			_, err := transport.Do(context.Background(), qcom.Request{
-				Service:       qcom.ServiceUIM,
+				Service:       uim.Service,
 				ClientID:      7,
 				TransactionID: 3,
-				MessageID:     qcom.MessageReadTransparent,
+				MessageID:     uim.MessageReadTransparent,
 				Timeout:       time.Second,
 			})
 			if err != nil {
@@ -617,7 +620,7 @@ func TestTransportFailsMalformedFrames(t *testing.T) {
 		{
 			name: "unexpected QMUX marker",
 			frame: func() []byte {
-				frame := serviceResultFrame(99, qcom.MessageAuthenticate)
+				frame := serviceResultFrame(99, uim.MessageAuthenticate)
 				frame[0] = 0xFF
 				return frame
 			}(),
@@ -634,14 +637,14 @@ func TestTransportFailsMalformedFrames(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			conn := &deadlineConn{read: bytes.NewReader(joinFrames(tt.frame, serviceResultFrame(3, qcom.MessageReadTransparent)))}
+			conn := &deadlineConn{read: bytes.NewReader(joinFrames(tt.frame, serviceResultFrame(3, uim.MessageReadTransparent)))}
 			transport := New(conn)
 
 			_, err := transport.Do(context.Background(), qcom.Request{
-				Service:       qcom.ServiceUIM,
+				Service:       uim.Service,
 				ClientID:      7,
 				TransactionID: 3,
-				MessageID:     qcom.MessageReadTransparent,
+				MessageID:     uim.MessageReadTransparent,
 				Timeout:       time.Second,
 			})
 			if err == nil {
@@ -659,10 +662,10 @@ func TestTransportClearsWriteDeadlineBeforeNextWrite(t *testing.T) {
 	errs := make(chan error, 2)
 	go func() {
 		_, err := transport.Do(context.Background(), qcom.Request{
-			Service:       qcom.ServiceUIM,
+			Service:       uim.Service,
 			ClientID:      7,
 			TransactionID: 3,
-			MessageID:     qcom.MessageReadTransparent,
+			MessageID:     uim.MessageReadTransparent,
 			Timeout:       time.Second,
 		})
 		errs <- err
@@ -671,10 +674,10 @@ func TestTransportClearsWriteDeadlineBeforeNextWrite(t *testing.T) {
 
 	go func() {
 		_, err := transport.Do(context.Background(), qcom.Request{
-			Service:       qcom.ServiceUIM,
+			Service:       uim.Service,
 			ClientID:      7,
 			TransactionID: 4,
-			MessageID:     qcom.MessageAuthenticate,
+			MessageID:     uim.MessageAuthenticate,
 		})
 		errs <- err
 	}()
@@ -688,8 +691,8 @@ func TestTransportClearsWriteDeadlineBeforeNextWrite(t *testing.T) {
 		t.Fatalf("second write deadline = %v, want zero", deadlines[1])
 	}
 
-	conn.frames <- serviceResultFrame(3, qcom.MessageReadTransparent)
-	conn.frames <- serviceResultFrame(4, qcom.MessageAuthenticate)
+	conn.frames <- serviceResultFrame(3, uim.MessageReadTransparent)
+	conn.frames <- serviceResultFrame(4, uim.MessageAuthenticate)
 	for range 2 {
 		select {
 		case err := <-errs:
@@ -712,15 +715,15 @@ func TestTransportCancelsBlockedWrite(t *testing.T) {
 	}{
 		{
 			name:    "ordinary request",
-			service: qcom.ServiceUIM,
+			service: uim.Service,
 			client:  7,
-			message: qcom.MessageReadTransparent,
+			message: uim.MessageReadTransparent,
 		},
 		{
 			name:    "client ID allocation before any bytes are written",
-			service: qcom.ServiceControl,
-			message: qcom.MessageAllocateClientID,
-			tlvs:    tlv.TLVs{tlv.Uint(0x01, uint8(qcom.ServiceDMS))},
+			service: ctl.Service,
+			message: ctl.MessageGetClientID,
+			tlvs:    tlv.TLVs{tlv.Uint(0x01, uint8(dms.Service))},
 		},
 	}
 
@@ -780,12 +783,12 @@ func TestTransportTerminatesOnUncertainClientIDAllocation(t *testing.T) {
 			defer transport.Close()
 
 			_, err := transport.Do(t.Context(), qcom.Request{
-				Service:       qcom.ServiceControl,
+				Service:       ctl.Service,
 				ClientID:      0,
 				TransactionID: 1,
-				MessageID:     qcom.MessageAllocateClientID,
+				MessageID:     ctl.MessageGetClientID,
 				Timeout:       20 * time.Millisecond,
-				TLVs:          tlv.TLVs{tlv.Uint(0x01, uint8(qcom.ServiceDMS))},
+				TLVs:          tlv.TLVs{tlv.Uint(0x01, uint8(dms.Service))},
 			})
 			var transportErr *TransportError
 			if !errors.As(err, &transportErr) {
@@ -799,10 +802,10 @@ func TestTransportTerminatesOnUncertainClientIDAllocation(t *testing.T) {
 			}
 
 			_, nextErr := transport.Do(t.Context(), qcom.Request{
-				Service:       qcom.ServiceUIM,
+				Service:       uim.Service,
 				ClientID:      7,
 				TransactionID: 2,
-				MessageID:     qcom.MessageGetCardStatus,
+				MessageID:     uim.MessageGetCardStatus,
 				Timeout:       time.Second,
 			})
 			if !errors.As(nextErr, &transportErr) {
@@ -815,13 +818,13 @@ func TestTransportTerminatesOnUncertainClientIDAllocation(t *testing.T) {
 func TestTransportCanUnsubscribeWhileDeliveringIndication(t *testing.T) {
 	transport := New(&deadlineConn{})
 	ind := qcom.Indication{
-		Service:   qcom.ServiceUIM,
+		Service:   uim.Service,
 		ClientID:  7,
-		MessageID: qcom.MessageSlotStatus,
+		MessageID: uim.MessageSlotStatusChange,
 	}
 
 	for range 1000 {
-		sub := newSubscription(context.Background(), qcom.ServiceUIM, 7, qcom.MessageSlotStatus)
+		sub := newSubscription(context.Background(), uim.Service, 7, uim.MessageSlotStatusChange)
 		transport.mu.Lock()
 		transport.nextSub++
 		id := transport.nextSub
@@ -859,17 +862,17 @@ func TestTransportQueuesSlowSubscriberIndications(t *testing.T) {
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			indications, err := transport.Indications(ctx, qcom.ServiceUIM, 7, qcom.MessageSlotStatus)
+			indications, err := transport.Indications(ctx, uim.Service, 7, uim.MessageSlotStatusChange)
 			if err != nil {
 				t.Fatalf("Indications() error = %v", err)
 			}
 
 			for i := range tt.count {
 				transport.deliverIndication(qcom.Indication{
-					Service:       qcom.ServiceUIM,
+					Service:       uim.Service,
 					ClientID:      7,
 					TransactionID: uint16(i + 1),
-					MessageID:     qcom.MessageSlotStatus,
+					MessageID:     uim.MessageSlotStatusChange,
 				})
 			}
 
@@ -1123,7 +1126,7 @@ func (c *asyncDeadlineConn) deadlinesAtWrite() []time.Time {
 
 func serviceResultFrame(txn uint16, message qcom.MessageID) []byte {
 	return []byte{
-		0x01, 0x13, 0x00, 0x80, byte(qcom.ServiceUIM), 0x07,
+		0x01, 0x13, 0x00, 0x80, byte(uim.Service), 0x07,
 		byte(qcom.MessageTypeResponse), byte(txn), byte(txn >> 8), byte(message), byte(message >> 8), 0x07, 0x00,
 		0x02, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,
 	}
@@ -1131,7 +1134,7 @@ func serviceResultFrame(txn uint16, message qcom.MessageID) []byte {
 
 func controlResultFrame(txn uint8, message qcom.MessageID) []byte {
 	return []byte{
-		0x01, 0x12, 0x00, 0x80, byte(qcom.ServiceControl), 0x00,
+		0x01, 0x12, 0x00, 0x80, byte(ctl.Service), 0x00,
 		byte(controlMessageTypeResponse), txn, byte(message), byte(message >> 8), 0x07, 0x00,
 		0x02, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,
 	}
@@ -1139,7 +1142,7 @@ func controlResultFrame(txn uint8, message qcom.MessageID) []byte {
 
 func controlIndicationFrame(txn uint8, message qcom.MessageID) []byte {
 	return []byte{
-		0x01, 0x0B, 0x00, 0x80, byte(qcom.ServiceControl), 0x00,
+		0x01, 0x0B, 0x00, 0x80, byte(ctl.Service), 0x00,
 		byte(controlMessageTypeIndication), txn, byte(message), byte(message >> 8), 0x00, 0x00,
 	}
 }

@@ -34,12 +34,12 @@ type Conn struct {
 
 var errReadDeadlineChanged = errors.New("read deadline changed")
 
-func openService(ctx context.Context, serviceType qcom.ServiceType) (*Conn, error) {
+func openService(ctx context.Context, serviceType qcom.ServiceType, selection *serverInstance) (*Conn, error) {
 	conn, err := newConn()
 	if err != nil {
 		return nil, err
 	}
-	conn.service, err = conn.findService(ctx, serviceType)
+	conn.service, err = conn.findService(ctx, serviceType, selection)
 	if err != nil {
 		if closeErr := conn.Close(); closeErr != nil {
 			return nil, errors.Join(err, fmt.Errorf("closing QRTR service connection: %w", closeErr))
@@ -274,6 +274,9 @@ func (c *Conn) Read(b []byte) (int, error) {
 			return 0, err
 		}
 		if from.Port == portControl {
+			if c.service != nil && c.service.removedBy(b[:n]) {
+				return 0, ErrServiceRemoved
+			}
 			continue
 		}
 		if c.service != nil && (from.Node != c.service.Node || from.Port != c.service.Port) {

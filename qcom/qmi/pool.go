@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/ctl"
 )
 
 const directSyncTimeout = 10 * time.Second
@@ -117,9 +118,9 @@ func (p *directPool) initializeCore(ctx context.Context, transport *Transport) e
 		return p.initialize(ctx, transport)
 	}
 	resp, err := transport.Do(ctx, qcom.Request{
-		Service:   qcom.ServiceControl,
+		Service:   ctl.Service,
 		ClientID:  0,
-		MessageID: qcom.MessageCTLSync,
+		MessageID: ctl.MessageSync,
 		Timeout:   directSyncTimeout,
 	})
 	if err != nil {

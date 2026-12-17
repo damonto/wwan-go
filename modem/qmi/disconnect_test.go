@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
 
 type cancelBearerTransport struct {
@@ -18,7 +19,7 @@ func (t *cancelBearerTransport) Do(ctx context.Context, req qcom.Request) (qcom.
 	if err := ctx.Err(); err != nil {
 		return qcom.Response{}, err
 	}
-	if req.Service == qcom.ServiceWDS && req.MessageID == qcom.MessageWDSStopNetworkInterface {
+	if req.Service == wds.Service && req.MessageID == wds.MessageStopNetworkInterface {
 		t.stops++
 		if t.stops == 1 {
 			t.cancel()

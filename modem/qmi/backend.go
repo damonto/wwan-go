@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/dms"
 )
 
 type Backend struct {
@@ -29,42 +30,42 @@ func New(client *qcom.Client, device string) *Backend {
 func (b *Backend) Close() error { return b.client.Close() }
 
 func (b *Backend) Info(ctx context.Context) (Info, error) {
-	manufacturer, err := b.client.Manufacturer(ctx)
+	manufacturer, err := qcom.Call(ctx, b.client, &dms.GetDeviceMfrRequest{})
 	if err != nil {
 		return Info{}, err
 	}
-	model, err := b.client.ModelID(ctx)
+	model, err := qcom.Call(ctx, b.client, &dms.GetDeviceModelIDRequest{})
 	if err != nil {
 		return Info{}, err
 	}
-	revision, err := b.client.RevisionInfo(ctx)
+	revision, err := qcom.Call(ctx, b.client, &dms.GetDeviceRevIDRequest{})
 	if err != nil {
 		return Info{}, err
 	}
-	hardware, err := b.client.HardwareRevision(ctx)
+	hardware, err := qcom.Call(ctx, b.client, &dms.GetDeviceHardwareRevRequest{})
 	if err != nil {
 		return Info{}, err
 	}
-	serials, err := b.client.SerialNumbers(ctx)
+	serials, err := qcom.Call(ctx, b.client, &dms.GetDeviceSerialNumbersRequest{})
 	if err != nil {
 		return Info{}, err
 	}
 	result := Info{
-		Manufacturer:     manufacturer,
-		Model:            model,
-		Revision:         revision.Revision,
-		HardwareRevision: hardware,
-		EquipmentID:      serials.IMEI,
-		DeviceID:         serials.ESN,
+		Manufacturer:     manufacturer.DeviceManufacturer,
+		Model:            model.DeviceModelID,
+		Revision:         revision.DeviceRevID,
+		HardwareRevision: hardware.HardwareRev,
+		EquipmentID:      valueOrZero(serials.IMEI),
+		DeviceID:         valueOrZero(serials.ESN),
 	}
-	if numbers, err := b.client.MSISDN(ctx); err == nil && numbers.VoiceNumber != "" {
+	if numbers, err := qcom.Call(ctx, b.client, &dms.GetMsisdnRequest{}); err == nil && numbers.VoiceNumber != "" {
 		result.OwnNumbers = []string{numbers.VoiceNumber}
 	}
 	return result, nil
 }
 
 func (b *Backend) Status(ctx context.Context) (Status, error) {
-	info, err := b.client.OperatingModeInfo(ctx)
+	info, err := qcom.Call(ctx, b.client, &dms.GetOperatingModeRequest{})
 	if err != nil {
 		return Status{}, err
 	}
@@ -73,7 +74,7 @@ func (b *Backend) Status(ctx context.Context) (Status, error) {
 		return Status{}, err
 	}
 	status := Status{
-		Power: powerStateFromInfo(info),
+		Power: powerStateFromInfo(*info),
 		SIM:   simStateFromCardStatus(card),
 	}
 	if status.Power != PowerStateOn {
@@ -94,9 +95,21 @@ func (b *Backend) Status(ctx context.Context) (Status, error) {
 }
 
 func (b *Backend) FirmwareUpdateInfo(ctx context.Context) (FirmwareUpdateInfo, error) {
-	revision, err := b.client.RevisionInfo(ctx)
+	revision, err := qcom.Call(ctx, b.client, &dms.GetDeviceRevIDRequest{})
 	if err != nil {
 		return FirmwareUpdateInfo{}, err
 	}
-	return FirmwareUpdateInfo{Methods: []FirmwareUpdateMethod{FirmwareUpdateQDL}, Version: revision.Revision, Ports: []string{b.device}}, nil
+	return FirmwareUpdateInfo{
+		Methods: []FirmwareUpdateMethod{FirmwareUpdateQDL},
+		Version: revision.DeviceRevID,
+		Ports:   []string{b.device},
+	}, nil
+}
+
+func valueOrZero[T any](p *T) T {
+	if p != nil {
+		return *p
+	}
+	var zero T
+	return zero
 }

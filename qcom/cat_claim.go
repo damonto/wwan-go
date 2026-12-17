@@ -2,12 +2,11 @@ package qcom
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/damonto/wwan-go/qcom/tlv"
+	"github.com/damonto/wwan-go/qcom/idl/cat2"
 )
 
 const (
@@ -44,18 +43,11 @@ func (c *CAT) ServiceState(ctx context.Context) (CATServiceState, error) {
 		return CATServiceState{}, err
 	}
 
-	resp, err := c.client.requestService(ctx, service, clientID, MessageCATGetServiceState, nil)
+	r, err := catCall(ctx, c.client, service, clientID, &cat2.GetServiceStateRequest{})
 	if err != nil {
 		return CATServiceState{}, fmt.Errorf("reading QMI CAT service state: %w", err)
 	}
-	if err := resultOK(resp); err != nil {
-		return CATServiceState{}, fmt.Errorf("reading QMI CAT service state: %w", err)
-	}
-	var state CATServiceState
-	if err := state.UnmarshalTLVs(resp.TLVs); err != nil {
-		return CATServiceState{}, fmt.Errorf("reading QMI CAT service state: %w", err)
-	}
-	return state, nil
+	return catServiceState(r), nil
 }
 
 func (c *CAT) ForceClaimEvents(ctx context.Context, config CATEventClaimConfig) (CATEventClaim, error) {
@@ -146,18 +138,18 @@ func (c *CAT) serviceStateForClient(ctx context.Context, service ServiceType, cl
 	if !c.client.isOpenLocked() {
 		return CATServiceState{}, errClientClosed
 	}
-	resp, err := c.client.sendRequest(ctx, service, clientID, MessageCATGetServiceState, nil, timeout)
+	resp, err := c.client.sendRequest(ctx, service, clientID, cat2.MessageGetServiceState, nil, timeout)
 	if err != nil {
 		return CATServiceState{}, err
 	}
 	if err := resultOK(resp); err != nil {
 		return CATServiceState{}, err
 	}
-	var state CATServiceState
+	var state cat2.GetServiceStateResponse
 	if err := state.UnmarshalTLVs(resp.TLVs); err != nil {
 		return CATServiceState{}, err
 	}
-	return state, nil
+	return catServiceState(&state), nil
 }
 
 func (c *CAT) releaseServiceClientID(ctx context.Context, service ServiceType, clientID uint8) error {
@@ -172,23 +164,16 @@ func (c *CAT) releaseServiceClientID(ctx context.Context, service ServiceType, c
 }
 
 func (c *CAT) trySetEventReport(ctx context.Context, service ServiceType, clientID uint8, rawMask, fullMask uint32) (bool, bool, error) {
-	tlvs := tlv.TLVs{
-		tlv.Uint(catSetEventReportRawTLV, rawMask),
-		tlv.Uint(catSetEventReportSlotTLV, uint8(1<<(c.client.slot-1))),
-	}
-	if fullMask != 0 {
-		tlvs = append(tlvs, tlv.Uint(catSetEventReportFullFunctionTLV, fullMask))
-	}
-
-	resp, err := c.client.requestService(ctx, service, clientID, MessageCATSetEventReport, tlvs)
+	resp, err := c.registerEvents(ctx, service, clientID, rawMask, fullMask)
 	if err != nil {
 		return false, false, fmt.Errorf("registering QMI CAT events: %w", err)
 	}
-	rawConflict, err := rawEventConflict(resp.TLVs, rawMask)
-	if err != nil {
-		return false, false, fmt.Errorf("registering QMI CAT events: %w", err)
+	var r cat2.SetEventReportResponse
+	if err := r.UnmarshalTLVs(resp.TLVs); err != nil {
+		return false, false, err
 	}
-	if err := checkEventReportRegistration(resp.TLVs, rawMask, fullMask); err != nil {
+	rawConflict := r.PcEvtReportReqErrMask != nil && *r.PcEvtReportReqErrMask&rawMask != 0
+	if err := eventRegistrationError(&r, rawMask, fullMask); err != nil {
 		return false, rawConflict, nil
 	}
 	if err := resultOK(resp); err != nil {
@@ -197,29 +182,15 @@ func (c *CAT) trySetEventReport(ctx context.Context, service ServiceType, client
 	return true, false, nil
 }
 
-// UnmarshalTLVs parses a CAT Get Service State response.
-func (s *CATServiceState) UnmarshalTLVs(tlvs tlv.TLVs) error {
-	*s = CATServiceState{}
-	if value, ok := tlv.Value(tlvs, 0x01); ok && len(value) >= 8 {
-		s.RawGlobalMask = binary.LittleEndian.Uint32(value[0:4])
-		s.RawClientMask = binary.LittleEndian.Uint32(value[4:8])
+func catServiceState(r *cat2.GetServiceStateResponse) CATServiceState {
+	s := CATServiceState{RawGlobalMask: r.CATServiceState.CATCommonEvtRegStateMask, RawClientMask: r.CATServiceState.PcEvtReportMask}
+	if d := r.DecodedCATServiceState; d != nil {
+		s.DecodedGlobalMask, s.DecodedClientMask = d.CATCommonEvtRegStateMask, d.PcEvtReportMask
 	}
-	if value, ok := tlv.Value(tlvs, 0x10); ok && len(value) >= 8 {
-		s.DecodedGlobalMask = binary.LittleEndian.Uint32(value[0:4])
-		s.DecodedClientMask = binary.LittleEndian.Uint32(value[4:8])
+	if v := r.PcFullFuncEvtReportMask; v != nil {
+		s.FullFunctionMask = *v
 	}
-	if value, ok := tlv.Value(tlvs, 0x11); ok && len(value) >= 4 {
-		s.FullFunctionMask = binary.LittleEndian.Uint32(value[0:4])
-	}
-	return nil
-}
-
-func rawEventConflict(tlvs tlv.TLVs, rawMask uint32) (bool, error) {
-	failed, ok, err := eventReportErrorMask(tlvs, catSetEventReportRawErrorTLV)
-	if err != nil {
-		return false, err
-	}
-	return ok && failed&rawMask != 0, nil
+	return s
 }
 
 func catCandidateClientIDs(ownClientID uint8) []uint8 {

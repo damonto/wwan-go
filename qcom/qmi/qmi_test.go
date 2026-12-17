@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/ctl"
 )
 
 type fakeDialer struct {
@@ -298,8 +299,8 @@ func TestOpenConfiguresProxy(t *testing.T) {
 			if !bytes.Contains(frame, []byte(tt.device)) {
 				t.Fatalf("proxy open frame = % X, want device path %q", frame, tt.device)
 			}
-			if qcom.MessageID(frame[8])|qcom.MessageID(frame[9])<<8 != qcom.MessageInternalProxyOpen {
-				t.Fatalf("proxy open message = 0x%04X, want 0x%04X", qcom.MessageID(frame[8])|qcom.MessageID(frame[9])<<8, qcom.MessageInternalProxyOpen)
+			if qcom.MessageID(frame[8])|qcom.MessageID(frame[9])<<8 != ctl.MessageInternalProxyOpen {
+				t.Fatalf("proxy open message = 0x%04X, want 0x%04X", qcom.MessageID(frame[8])|qcom.MessageID(frame[9])<<8, ctl.MessageInternalProxyOpen)
 			}
 		})
 	}

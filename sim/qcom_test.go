@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
 	"github.com/damonto/wwan-go/qcom/tlv"
 	"github.com/damonto/wwan-go/sim"
 )
@@ -19,53 +20,53 @@ type simTransport struct {
 }
 
 type simFile struct {
-	attrs qcom.RawFileAttributes
+	attrs uim.FileAttributesType
 	data  []byte
 	rows  map[uint16][]byte
 }
 
 func (t *simTransport) Do(_ context.Context, req qcom.Request) (qcom.Response, error) {
 	switch req.MessageID {
-	case qcom.MessageGetFileAttributes:
+	case uim.MessageGetFileAttributes:
 		session, aid := decodeSessionTLV(req.TLVs)
 		path := decodeFileTLV(req.TLVs)
 		file, ok := t.files[simFileKey(session, aid, path)]
 		if !ok {
-			return errorResponse(qcom.MessageGetFileAttributes, qcom.QMIErrorSIMFileNotFound), nil
+			return errorResponse(uim.MessageGetFileAttributes, qcom.QMIErrorSIMFileNotFound), nil
 		}
-		return successResponse(qcom.MessageGetFileAttributes,
+		return successResponse(uim.MessageGetFileAttributes,
 			tlv.Bytes(0x10, []byte{0x90, 0x00}),
-			tlv.Bytes(0x11, encodeFileAttributes(file.attrs.FileSize, file.attrs.FileID, byte(file.attrs.FileType), file.attrs.RecordSize, file.attrs.RecordCount, file.attrs.Raw)),
+			tlv.Bytes(0x11, encodeFileAttributes(file.attrs.FileSize, file.attrs.FileID, byte(file.attrs.FileType), file.attrs.RecSize, file.attrs.RecCount, file.attrs.RawValue)),
 		), nil
-	case qcom.MessageReadTransparent:
+	case uim.MessageReadTransparent:
 		session, aid := decodeSessionTLV(req.TLVs)
 		path := decodeFileTLV(req.TLVs)
 		file, ok := t.files[simFileKey(session, aid, path)]
 		if !ok || len(file.data) == 0 {
-			return errorResponse(qcom.MessageReadTransparent, qcom.QMIErrorSIMFileNotFound), nil
+			return errorResponse(uim.MessageReadTransparent, qcom.QMIErrorSIMFileNotFound), nil
 		}
-		return successResponse(qcom.MessageReadTransparent,
+		return successResponse(uim.MessageReadTransparent,
 			tlv.Bytes(0x10, []byte{0x90, 0x00}),
 			tlv.Bytes(0x11, encodeLengthPrefixed(file.data)),
 		), nil
-	case qcom.MessageReadRecord:
+	case uim.MessageReadRecord:
 		session, aid := decodeSessionTLV(req.TLVs)
 		path := decodeFileTLV(req.TLVs)
 		record := decodeRecordTLV(req.TLVs)
 		file, ok := t.files[simFileKey(session, aid, path)]
 		if !ok {
-			return errorResponse(qcom.MessageReadRecord, qcom.QMIErrorSIMFileNotFound), nil
+			return errorResponse(uim.MessageReadRecord, qcom.QMIErrorSIMFileNotFound), nil
 		}
 		row, ok := file.rows[record]
 		if !ok {
-			return errorResponse(qcom.MessageReadRecord, qcom.QMIErrorSIMFileNotFound), nil
+			return errorResponse(uim.MessageReadRecord, qcom.QMIErrorSIMFileNotFound), nil
 		}
-		return successResponse(qcom.MessageReadRecord,
+		return successResponse(uim.MessageReadRecord,
 			tlv.Bytes(0x10, []byte{0x90, 0x00}),
 			tlv.Bytes(0x11, encodeLengthPrefixed(row)),
 		), nil
-	case qcom.MessageAuthenticate:
-		return successResponse(qcom.MessageAuthenticate,
+	case uim.MessageAuthenticate:
+		return successResponse(uim.MessageAuthenticate,
 			tlv.Bytes(0x10, []byte{0x90, 0x00}),
 			tlv.Bytes(0x11, encodeLengthPrefixed(t.auth)),
 		), nil
@@ -79,7 +80,7 @@ func (t *simTransport) Close() error {
 }
 
 func (t *simTransport) QMIService() qcom.ServiceType {
-	return qcom.ServiceUIM
+	return uim.Service
 }
 
 func TestNewWithFakeQMITransport(t *testing.T) {
@@ -223,21 +224,21 @@ func TestAKAWithFakeQMITransport(t *testing.T) {
 
 func newUSIMOnlyTransport() *simTransport {
 	files := map[string]simFile{
-		simFileKey(qcom.SessionPrimaryGWProvisioning, nil, []byte{0x3F, 0x00, 0x2F, 0x00}): {
+		simFileKey(uim.SessionTypePrimaryGW, nil, []byte{0x3F, 0x00, 0x2F, 0x00}): {
 			attrs: makeAttrs(20, 0x2F00, 2, 20, 1, "620B8205422100140180020014"),
 			rows: map[uint16][]byte{
 				1: mustHex("610F4F07A000000087100250045553494D"),
 			},
 		},
-		simFileKey(qcom.SessionPrimaryGWProvisioning, nil, []byte{0x3F, 0x00, 0x2F, 0xE2}): {
+		simFileKey(uim.SessionTypePrimaryGW, nil, []byte{0x3F, 0x00, 0x2F, 0xE2}): {
 			attrs: makeAttrs(10, 0x2FE2, 0, 0, 0, "6208820241218002000A"),
 			data:  mustHex("986800000000000000F0"),
 		},
-		simFileKey(qcom.SessionPrimaryGWProvisioning, nil, []byte{0x3F, 0x00, 0x7F, 0xFF, 0x6F, 0x07}): {
+		simFileKey(uim.SessionTypePrimaryGW, nil, []byte{0x3F, 0x00, 0x7F, 0xFF, 0x6F, 0x07}): {
 			attrs: makeAttrs(9, 0x6F07, 0, 0, 0, "62088202412180020009"),
 			data:  mustHex("080910101032547698"),
 		},
-		simFileKey(qcom.SessionPrimaryGWProvisioning, nil, []byte{0x3F, 0x00, 0x7F, 0xFF, 0x6F, 0xAD}): {
+		simFileKey(uim.SessionTypePrimaryGW, nil, []byte{0x3F, 0x00, 0x7F, 0xFF, 0x6F, 0xAD}): {
 			attrs: makeAttrs(4, 0x6FAD, 0, 0, 0, "62088202412180020004"),
 			data:  []byte{0x00, 0x00, 0x00, 0x02},
 		},
@@ -248,36 +249,36 @@ func newUSIMOnlyTransport() *simTransport {
 func newUSIMISIMTransport() *simTransport {
 	isimAID := []byte{0xA0, 0x00, 0x00, 0x00, 0x87, 0x10, 0x04}
 	files := newUSIMOnlyTransport().files
-	files[simFileKey(qcom.SessionPrimaryGWProvisioning, nil, []byte{0x3F, 0x00, 0x2F, 0x00})] = simFile{
+	files[simFileKey(uim.SessionTypePrimaryGW, nil, []byte{0x3F, 0x00, 0x2F, 0x00})] = simFile{
 		attrs: makeAttrs(40, 0x2F00, 2, 20, 2, "620B8205422100140280020028"),
 		rows: map[uint16][]byte{
 			1: mustHex("610F4F07A000000087100250045553494D"),
 			2: mustHex("610F4F07A000000087100450044953494D"),
 		},
 	}
-	files[simFileKey(qcom.SessionPrimaryGWProvisioning, nil, []byte{0x3F, 0x00, 0x7F, 0xFF, 0x6F, 0x42})] = simFile{
+	files[simFileKey(uim.SessionTypePrimaryGW, nil, []byte{0x3F, 0x00, 0x7F, 0xFF, 0x6F, 0x42})] = simFile{
 		attrs: makeAttrs(28, 0x6F42, 2, 28, 1, "620B82054221001C018002001C"),
 		rows: map[uint16][]byte{
 			1: smscRecord(28, 0x91, 0x55, 0x15, 0x00, 0x00, 0x00, 0xF0),
 		},
 	}
-	files[simFileKey(qcom.SessionPrimaryGWProvisioning, nil, []byte{0x3F, 0x00, 0x7F, 0xFF, 0x7F, 0x10, 0x6F, 0xE5})] = simFile{
+	files[simFileKey(uim.SessionTypePrimaryGW, nil, []byte{0x3F, 0x00, 0x7F, 0xFF, 0x7F, 0x10, 0x6F, 0xE5})] = simFile{
 		attrs: makeAttrs(32, 0x6FE5, 2, 32, 1, "620B8205422100200180020020"),
 		rows: map[uint16][]byte{
 			1: tlvTextRecord("sip:usim-smsc@example.com", 32),
 		},
 	}
-	files[simFileKey(qcom.SessionNonProvisioningSlot1, isimAID, []byte{0x3F, 0x00, 0x7F, 0xFF, 0x6F, 0x02})] = simFile{
+	files[simFileKey(uim.SessionTypeNonprovisioningSlot1, isimAID, []byte{0x3F, 0x00, 0x7F, 0xFF, 0x6F, 0x02})] = simFile{
 		attrs: makeAttrs(32, 0x6F02, 0, 0, 0, "62088202412180020020"),
 		data:  tlvTextBinary("alice@ims.example.com", 32),
 	}
-	files[simFileKey(qcom.SessionNonProvisioningSlot1, isimAID, []byte{0x3F, 0x00, 0x7F, 0xFF, 0x6F, 0x04})] = simFile{
+	files[simFileKey(uim.SessionTypeNonprovisioningSlot1, isimAID, []byte{0x3F, 0x00, 0x7F, 0xFF, 0x6F, 0x04})] = simFile{
 		attrs: makeAttrs(32, 0x6F04, 2, 32, 1, "620B8205422100200180020020"),
 		rows: map[uint16][]byte{
 			1: tlvTextRecord("sip:alice@ims.example.com", 32),
 		},
 	}
-	files[simFileKey(qcom.SessionNonProvisioningSlot1, isimAID, []byte{0x3F, 0x00, 0x7F, 0xFF, 0x7F, 0x10, 0x6F, 0xE5})] = simFile{
+	files[simFileKey(uim.SessionTypeNonprovisioningSlot1, isimAID, []byte{0x3F, 0x00, 0x7F, 0xFF, 0x7F, 0x10, 0x6F, 0xE5})] = simFile{
 		attrs: makeAttrs(32, 0x6FE5, 2, 32, 1, "620B8205422100200180020020"),
 		rows: map[uint16][]byte{
 			1: tlvTextRecord("sip:isim-smsc@example.com", 32),
@@ -286,12 +287,12 @@ func newUSIMISIMTransport() *simTransport {
 	return &simTransport{files: files, auth: []byte{0xDC, 0x00}}
 }
 
-func decodeSessionTLV(tlvs tlv.TLVs) (qcom.Session, []byte) {
+func decodeSessionTLV(tlvs tlv.TLVs) (uim.SessionType, []byte) {
 	value, _ := tlv.Value(tlvs, 0x01)
 	if len(value) < 2 {
 		return 0, nil
 	}
-	return qcom.Session(value[0]), bytes.Clone(value[2:])
+	return uim.SessionType(value[0]), bytes.Clone(value[2:])
 }
 
 func decodeFileTLV(tlvs tlv.TLVs) []byte {
@@ -317,18 +318,18 @@ func decodeRecordTLV(tlvs tlv.TLVs) uint16 {
 	return binary.LittleEndian.Uint16(value[:2])
 }
 
-func simFileKey(session qcom.Session, aid, path []byte) string {
+func simFileKey(session uim.SessionType, aid, path []byte) string {
 	return fmt.Sprintf("%d:%s:%s", session, hex.EncodeToString(aid), hex.EncodeToString(path))
 }
 
-func makeAttrs(fileSize, fileID uint16, fileType qcom.QMIFileType, recordSize, recordCount uint16, rawHex string) qcom.RawFileAttributes {
-	return qcom.RawFileAttributes{
-		FileSize:    fileSize,
-		FileID:      fileID,
-		FileType:    fileType,
-		RecordSize:  recordSize,
-		RecordCount: recordCount,
-		Raw:         mustHex(rawHex),
+func makeAttrs(fileSize, fileID uint16, fileType uim.FileType, recordSize, recordCount uint16, rawHex string) uim.FileAttributesType {
+	return uim.FileAttributesType{
+		FileSize: fileSize,
+		FileID:   fileID,
+		FileType: fileType,
+		RecSize:  recordSize,
+		RecCount: recordCount,
+		RawValue: mustHex(rawHex),
 	}
 }
 
@@ -359,7 +360,7 @@ func smscRecord(size int, toa byte, digits ...byte) []byte {
 
 func successResponse(id qcom.MessageID, tlvs ...tlv.TLV) qcom.Response {
 	return qcom.Response{
-		Service:   qcom.ServiceUIM,
+		Service:   uim.Service,
 		ClientID:  1,
 		MessageID: id,
 		TLVs: append(tlv.TLVs{
@@ -370,7 +371,7 @@ func successResponse(id qcom.MessageID, tlvs ...tlv.TLV) qcom.Response {
 
 func errorResponse(id qcom.MessageID, err qcom.QMIError) qcom.Response {
 	return qcom.Response{
-		Service:   qcom.ServiceUIM,
+		Service:   uim.Service,
 		ClientID:  1,
 		MessageID: id,
 		TLVs: tlv.TLVs{

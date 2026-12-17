@@ -3,125 +3,69 @@ package qcom
 import (
 	"bytes"
 	"context"
-	"encoding"
 	"encoding/binary"
-	"io"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/damonto/wwan-go/qcom/idl/cat2"
+	"github.com/damonto/wwan-go/qcom/idl/ctl"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
 
-func TestCATCommandBinary(t *testing.T) {
-	var _ encoding.BinaryMarshaler = CATCommand{}
-	var _ encoding.BinaryUnmarshaler = (*CATCommand)(nil)
-	var _ io.WriterTo = CATCommand{}
-	var _ io.ReaderFrom = (*CATCommand)(nil)
-
-	tests := []struct {
-		name    string
-		cmd     CATCommand
-		want    []byte
-		badData []byte
-	}{
-		{
-			name: "raw command",
-			cmd:  CATCommand{Ref: 0x01020304, Data: []byte{0xD0, 0x00}},
-			want: []byte{0x04, 0x03, 0x02, 0x01, 0x02, 0x00, 0xD0, 0x00},
-		},
-		{
-			name:    "trailing bytes",
-			badData: []byte{0x04, 0x03, 0x02, 0x01, 0x00, 0x00, 0xFF},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if tt.badData != nil {
-				var decoded CATCommand
-				if err := decoded.UnmarshalBinary(tt.badData); err == nil {
-					t.Fatal("UnmarshalBinary() error = nil, want non-nil")
-				}
-				return
-			}
-
-			got, err := tt.cmd.MarshalBinary()
-			if err != nil {
-				t.Fatalf("MarshalBinary() error = %v", err)
-			}
-			if !bytes.Equal(got, tt.want) {
-				t.Fatalf("MarshalBinary() = % X, want % X", got, tt.want)
-			}
-
-			var decoded CATCommand
-			if err := decoded.UnmarshalBinary(got); err != nil {
-				t.Fatalf("UnmarshalBinary() error = %v", err)
-			}
-			if decoded.Ref != tt.cmd.Ref || !bytes.Equal(decoded.Data, tt.cmd.Data) {
-				t.Fatalf("UnmarshalBinary() = %+v, want %+v", decoded, tt.cmd)
-			}
-		})
-	}
-}
-
 func TestCATCommandUnmarshalTLVs(t *testing.T) {
 	raw := []byte{0xD0, 0x09, 0x81, 0x03, 0x01, 0x40, 0x01, 0x82, 0x02, 0x81, 0x82}
-	commandValue, err := (CATCommand{Ref: 0x01020304, Data: raw}).MarshalBinary()
-	if err != nil {
-		t.Fatalf("CATCommand.MarshalBinary() error = %v", err)
-	}
+	commandValue := append([]byte{4, 3, 2, 1, byte(len(raw)), 0}, raw...)
 
 	tests := []struct {
 		name          string
 		tlvs          tlv.TLVs
-		wantResponse  CATExpectedResponse
+		wantResponse  cat2.IndicationExpectedResponse
 		responseKnown bool
 		wantErr       bool
 	}{
 		{
 			name: "terminal response",
 			tlvs: tlv.TLVs{
-				tlv.Uint(catEventReportExpectedResponseTLV, uint32(CATExpectedResponseTerminalResponse)),
+				tlv.Uint(0x68, uint32(cat2.ExpectedResponseTr)),
 				tlv.Bytes(0x66, commandValue),
 			},
-			wantResponse:  CATExpectedResponseTerminalResponse,
+			wantResponse:  cat2.ExpectedResponseTr,
 			responseKnown: true,
 		},
 		{
 			name: "event confirmation with extra metadata",
 			tlvs: tlv.TLVs{
 				tlv.Bytes(0x66, commandValue),
-				tlv.Uint(catEventReportExpectedResponseTLV, uint32(CATExpectedResponseEventConfirmation)),
+				tlv.Uint(0x68, uint32(cat2.ExpectedResponseEventConf)),
 				tlv.Bytes(0x69, []byte{3, 1, 0, 0, 0}),
 			},
-			wantResponse:  CATExpectedResponseEventConfirmation,
+			wantResponse:  cat2.ExpectedResponseEventConf,
 			responseKnown: true,
 		},
 		{
 			name: "reserved metadata ignored",
 			tlvs: tlv.TLVs{
 				tlv.Bytes(0x66, commandValue),
-				tlv.Uint(catEventReportExpectedResponseTLV, uint32(2)),
+				tlv.Uint(0x68, uint32(2)),
 				tlv.Bytes(0x69, []byte{3, 2, 0, 0, 0}),
 			},
 		},
 		{
 			name:    "malformed response type",
-			tlvs:    tlv.TLVs{tlv.Bytes(0x66, commandValue), tlv.Bytes(catEventReportExpectedResponseTLV, []byte{0})},
+			tlvs:    tlv.TLVs{tlv.Bytes(0x66, commandValue), tlv.Bytes(0x68, []byte{0})},
 			wantErr: true,
 		},
 		{
 			name:    "missing raw command",
-			tlvs:    tlv.TLVs{tlv.Uint(catEventReportExpectedResponseTLV, uint32(CATExpectedResponseTerminalResponse))},
+			tlvs:    tlv.TLVs{tlv.Uint(0x68, uint32(cat2.ExpectedResponseTr))},
 			wantErr: true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var got CATCommand
-			err := got.UnmarshalTLVs(tt.tlvs)
+			got, err := decodeCATCommand(tt.tlvs)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("CATCommand.UnmarshalTLVs() error = %v, wantErr %t", err, tt.wantErr)
 			}
@@ -144,8 +88,8 @@ func TestCATTerminalResponse(t *testing.T) {
 			t: t,
 			calls: []transportCall{{
 				check: func(req Request) {
-					if req.MessageID != MessageCATSendTerminalResponse {
-						t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, MessageCATSendTerminalResponse)
+					if req.MessageID != cat2.MessageSendTr {
+						t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, cat2.MessageSendTr)
 					}
 					value, ok := tlv.Value(req.TLVs, 0x01)
 					if !ok {
@@ -159,12 +103,12 @@ func TestCATTerminalResponse(t *testing.T) {
 					}
 					assertTLV(t, req.TLVs, 0x10, []byte{0x01})
 				},
-				resp: successResponse(MessageCATSendTerminalResponse),
+				resp: successResponse(cat2.MessageSendTr),
 			}},
 		},
 		slot:       1,
-		catService: ServiceCAT2,
-		clientIDs:  map[ServiceType]uint8{ServiceCAT2: 7},
+		catService: cat2.Service,
+		clientIDs:  map[ServiceType]uint8{cat2.Service: 7},
 	}
 
 	if err := NewCAT(reader).TerminalResponse(context.Background(), 0xAABBCCDD, []byte{0x81, 0x01, 0x00}); err != nil {
@@ -176,11 +120,11 @@ func TestCATTerminalResponseRejectsOversize(t *testing.T) {
 	reader := &Client{
 		transport:  &fakeTransport{t: t},
 		slot:       1,
-		catService: ServiceCAT2,
-		clientIDs:  map[ServiceType]uint8{ServiceCAT2: 7},
+		catService: cat2.Service,
+		clientIDs:  map[ServiceType]uint8{cat2.Service: 7},
 	}
 
-	if err := NewCAT(reader).TerminalResponse(context.Background(), 1, bytes.Repeat([]byte{0xAA}, catTerminalResponseMaxLength+1)); err == nil {
+	if err := NewCAT(reader).TerminalResponse(context.Background(), 1, bytes.Repeat([]byte{0xAA}, cat2.TerminalResponseMaxLength+1)); err == nil {
 		t.Fatal("TerminalResponse() error = nil, want non-nil")
 	}
 }
@@ -221,20 +165,20 @@ func TestCATEventConfirmation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &fakeTransport{t: t, calls: []transportCall{{
 				check: func(req Request) {
-					if req.MessageID != MessageCATEventConfirmation {
-						t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, MessageCATEventConfirmation)
+					if req.MessageID != cat2.MessageEventConfirmation {
+						t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, cat2.MessageEventConfirmation)
 					}
 					for tag, want := range tt.wantTLVs {
 						assertTLV(t, req.TLVs, tag, want)
 					}
 				},
-				resp: successResponse(MessageCATEventConfirmation),
+				resp: successResponse(cat2.MessageEventConfirmation),
 			}}}
 			reader := &Client{
 				transport:  transport,
 				slot:       1,
-				catService: ServiceCAT2,
-				clientIDs:  map[ServiceType]uint8{ServiceCAT2: 7},
+				catService: cat2.Service,
+				clientIDs:  map[ServiceType]uint8{cat2.Service: 7},
 			}
 
 			if err := NewCAT(reader).EventConfirmation(context.Background(), tt.confirmation); err != nil {
@@ -255,18 +199,18 @@ func TestCATConfiguration(t *testing.T) {
 	}{
 		{
 			name: "mode only",
-			resp: successResponse(MessageCATGetConfiguration,
-				tlv.Bytes(0x10, []byte{byte(CATConfigGobi)}),
+			resp: successResponse(cat2.MessageGetConfiguration,
+				tlv.Bytes(0x10, []byte{byte(cat2.ConfigModeGobi)}),
 			),
-			want: CATConfiguration{Mode: CATConfigGobi},
+			want: CATConfiguration{Mode: cat2.ConfigModeGobi},
 		},
 		{
 			name: "custom profile",
-			resp: successResponse(MessageCATGetConfiguration,
-				tlv.Bytes(0x10, []byte{byte(CATConfigCustomRaw)}),
+			resp: successResponse(cat2.MessageGetConfiguration,
+				tlv.Bytes(0x10, []byte{byte(cat2.ConfigModeCustomRaw)}),
 				tlv.Bytes(0x11, []byte{0x02, 0x11, 0x22}),
 			),
-			want: CATConfiguration{Mode: CATConfigCustomRaw, CustomProfile: []byte{0x11, 0x22}},
+			want: CATConfiguration{Mode: cat2.ConfigModeCustomRaw, CustomProfile: []byte{0x11, 0x22}},
 		},
 	}
 
@@ -277,16 +221,16 @@ func TestCATConfiguration(t *testing.T) {
 					t: t,
 					calls: []transportCall{{
 						check: func(req Request) {
-							if req.MessageID != MessageCATGetConfiguration {
-								t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, MessageCATGetConfiguration)
+							if req.MessageID != cat2.MessageGetConfiguration {
+								t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, cat2.MessageGetConfiguration)
 							}
 						},
 						resp: tt.resp,
 					}},
 				},
 				slot:       1,
-				catService: ServiceCAT2,
-				clientIDs:  map[ServiceType]uint8{ServiceCAT2: 7},
+				catService: cat2.Service,
+				clientIDs:  map[ServiceType]uint8{cat2.Service: 7},
 			}
 
 			got, err := NewCAT(reader).Configuration(context.Background())
@@ -308,11 +252,11 @@ func TestCATSetConfiguration(t *testing.T) {
 	}{
 		{
 			name:   "mode only",
-			config: CATConfiguration{Mode: CATConfigGobi},
+			config: CATConfiguration{Mode: cat2.ConfigModeGobi},
 		},
 		{
 			name:   "custom profile",
-			config: CATConfiguration{Mode: CATConfigCustomRaw, CustomProfile: []byte{0x11, 0x22}},
+			config: CATConfiguration{Mode: cat2.ConfigModeCustomRaw, CustomProfile: []byte{0x11, 0x22}},
 			want:   []byte{0x02, 0x11, 0x22},
 		},
 	}
@@ -324,8 +268,8 @@ func TestCATSetConfiguration(t *testing.T) {
 					t: t,
 					calls: []transportCall{{
 						check: func(req Request) {
-							if req.MessageID != MessageCATSetConfiguration {
-								t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, MessageCATSetConfiguration)
+							if req.MessageID != cat2.MessageSetConfiguration {
+								t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, cat2.MessageSetConfiguration)
 							}
 							assertTLV(t, req.TLVs, 0x01, []byte{byte(tt.config.Mode)})
 							value, ok := tlv.Value(req.TLVs, 0x10)
@@ -333,12 +277,12 @@ func TestCATSetConfiguration(t *testing.T) {
 								t.Fatalf("custom profile TLV = % X, present %v; want % X", value, ok, tt.want)
 							}
 						},
-						resp: successResponse(MessageCATSetConfiguration),
+						resp: successResponse(cat2.MessageSetConfiguration),
 					}},
 				},
 				slot:       1,
-				catService: ServiceCAT2,
-				clientIDs:  map[ServiceType]uint8{ServiceCAT2: 7},
+				catService: cat2.Service,
+				clientIDs:  map[ServiceType]uint8{cat2.Service: 7},
 			}
 
 			if err := NewCAT(reader).SetConfiguration(context.Background(), tt.config); err != nil {
@@ -356,11 +300,11 @@ func TestCATSetConfigurationProfileLimit(t *testing.T) {
 	}{
 		{
 			name:   "maximum profile",
-			length: catTerminalProfileMaxLength,
+			length: cat2.TerminalProfileMaxLength,
 		},
 		{
 			name:    "profile too long",
-			length:  catTerminalProfileMaxLength + 1,
+			length:  cat2.TerminalProfileMaxLength + 1,
 			wantErr: true,
 		},
 	}
@@ -369,17 +313,17 @@ func TestCATSetConfigurationProfileLimit(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &fakeTransport{t: t}
 			if !tt.wantErr {
-				transport.calls = []transportCall{{resp: successResponse(MessageCATSetConfiguration)}}
+				transport.calls = []transportCall{{resp: successResponse(cat2.MessageSetConfiguration)}}
 			}
 			client := &Client{
 				transport:  transport,
 				slot:       1,
-				catService: ServiceCAT2,
-				clientIDs:  map[ServiceType]uint8{ServiceCAT2: 7},
+				catService: cat2.Service,
+				clientIDs:  map[ServiceType]uint8{cat2.Service: 7},
 			}
 
 			err := NewCAT(client).SetConfiguration(context.Background(), CATConfiguration{
-				Mode:          CATConfigCustomRaw,
+				Mode:          cat2.ConfigModeCustomRaw,
 				CustomProfile: bytes.Repeat([]byte{0xFF}, tt.length),
 			})
 			if (err != nil) != tt.wantErr {
@@ -403,8 +347,8 @@ func TestCATEnvelope(t *testing.T) {
 			t: t,
 			calls: []transportCall{{
 				check: func(req Request) {
-					if req.MessageID != MessageCATSendEnvelope {
-						t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, MessageCATSendEnvelope)
+					if req.MessageID != cat2.MessageSendEnvelopeCmd {
+						t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, cat2.MessageSendEnvelopeCmd)
 					}
 					value := binary.LittleEndian.AppendUint16(nil, 0x01)
 					value = binary.LittleEndian.AppendUint16(value, uint16(len(envelope)))
@@ -412,12 +356,12 @@ func TestCATEnvelope(t *testing.T) {
 					assertTLV(t, req.TLVs, 0x01, value)
 					assertTLV(t, req.TLVs, 0x10, []byte{0x01})
 				},
-				resp: successResponse(MessageCATSendEnvelope, tlv.Bytes(0x10, []byte{0x90, 0x00, 0x01, 0xAA})),
+				resp: successResponse(cat2.MessageSendEnvelopeCmd, tlv.Bytes(0x10, []byte{0x90, 0x00, 0x01, 0xAA})),
 			}},
 		},
 		slot:       1,
-		catService: ServiceCAT2,
-		clientIDs:  map[ServiceType]uint8{ServiceCAT2: 7},
+		catService: cat2.Service,
+		clientIDs:  map[ServiceType]uint8{cat2.Service: 7},
 	}
 
 	got, err := NewCAT(reader).Envelope(context.Background(), envelope, 0x01)
@@ -435,17 +379,17 @@ func TestCATTerminalProfile(t *testing.T) {
 			t: t,
 			calls: []transportCall{{
 				check: func(req Request) {
-					if req.MessageID != MessageCATGetTerminalProfile {
-						t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, MessageCATGetTerminalProfile)
+					if req.MessageID != cat2.MessageGetTerminalProfile {
+						t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, cat2.MessageGetTerminalProfile)
 					}
 					assertTLV(t, req.TLVs, 0x10, []byte{0x02})
 				},
-				resp: successResponse(MessageCATGetTerminalProfile, tlv.Bytes(0x10, []byte{0x02, 0xAA, 0x55})),
+				resp: successResponse(cat2.MessageGetTerminalProfile, tlv.Bytes(0x10, []byte{0x02, 0xAA, 0x55})),
 			}},
 		},
 		slot:       2,
-		catService: ServiceCAT2,
-		clientIDs:  map[ServiceType]uint8{ServiceCAT2: 7},
+		catService: cat2.Service,
+		clientIDs:  map[ServiceType]uint8{cat2.Service: 7},
 	}
 
 	got, err := NewCAT(reader).TerminalProfile(context.Background())
@@ -470,11 +414,11 @@ func TestCATTerminalProfileRejectsMalformedTLV(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			reader := &Client{
 				transport: &fakeTransport{t: t, calls: []transportCall{{
-					resp: successResponse(MessageCATGetTerminalProfile, tlv.Bytes(0x10, tt.value)),
+					resp: successResponse(cat2.MessageGetTerminalProfile, tlv.Bytes(0x10, tt.value)),
 				}}},
 				slot:       1,
-				catService: ServiceCAT2,
-				clientIDs:  map[ServiceType]uint8{ServiceCAT2: 7},
+				catService: cat2.Service,
+				clientIDs:  map[ServiceType]uint8{cat2.Service: 7},
 			}
 			if _, err := NewCAT(reader).TerminalProfile(context.Background()); err == nil {
 				t.Fatal("TerminalProfile() error = nil, want non-nil")
@@ -485,36 +429,33 @@ func TestCATTerminalProfileRejectsMalformedTLV(t *testing.T) {
 
 func TestCATCachedProactiveCommand(t *testing.T) {
 	raw := []byte{0xD0, 0x09, 0x81, 0x03, 0x01, 0x25, 0x00, 0x82, 0x02, 0x81, 0x82}
-	value, err := (CATCommand{Ref: 0x01020304, Data: raw}).MarshalBinary()
-	if err != nil {
-		t.Fatalf("CATCommand.MarshalBinary() error = %v", err)
-	}
+	value := append([]byte{4, 3, 2, 1, byte(len(raw)), 0}, raw...)
 
 	tests := []struct {
 		name      string
-		commandID CATCachedCommandID
+		commandID cat2.CachedCommandID
 		response  Response
 		wantErr   bool
 	}{
 		{
 			name:      "setup menu",
-			commandID: CATCachedCommandSetupMenu,
-			response:  successResponse(MessageCATGetCachedProactiveCommand, tlv.Bytes(0x10, value)),
+			commandID: cat2.CachedCommandIDSetupMenu,
+			response:  successResponse(cat2.MessageGetCachedProactiveCmd, tlv.Bytes(0x10, value)),
 		},
 		{
 			name:      "setup event list",
-			commandID: CATCachedCommandSetupEventList,
-			response:  successResponse(MessageCATGetCachedProactiveCommand, tlv.Bytes(0x11, value)),
+			commandID: cat2.CachedCommandIDSetupEventList,
+			response:  successResponse(cat2.MessageGetCachedProactiveCmd, tlv.Bytes(0x11, value)),
 		},
 		{
 			name:      "setup idle mode text",
-			commandID: CATCachedCommandSetupIdleModeText,
-			response:  successResponse(MessageCATGetCachedProactiveCommand, tlv.Bytes(0x12, value)),
+			commandID: cat2.CachedCommandIDSetupIdleText,
+			response:  successResponse(cat2.MessageGetCachedProactiveCmd, tlv.Bytes(0x12, value)),
 		},
 		{
 			name:      "missing command",
-			commandID: CATCachedCommandSetupMenu,
-			response:  successResponse(MessageCATGetCachedProactiveCommand),
+			commandID: cat2.CachedCommandIDSetupMenu,
+			response:  successResponse(cat2.MessageGetCachedProactiveCmd),
 			wantErr:   true,
 		},
 		{
@@ -527,11 +468,11 @@ func TestCATCachedProactiveCommand(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &fakeTransport{t: t}
-			if tt.commandID <= CATCachedCommandSetupIdleModeText {
+			if tt.commandID <= cat2.CachedCommandIDSetupIdleText {
 				transport.calls = []transportCall{{
 					check: func(req Request) {
-						if req.MessageID != MessageCATGetCachedProactiveCommand {
-							t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, MessageCATGetCachedProactiveCommand)
+						if req.MessageID != cat2.MessageGetCachedProactiveCmd {
+							t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, cat2.MessageGetCachedProactiveCmd)
 						}
 						assertTLV(t, req.TLVs, 0x01, binary.LittleEndian.AppendUint32(nil, uint32(tt.commandID)))
 						assertTLV(t, req.TLVs, 0x10, []byte{0x01})
@@ -542,8 +483,8 @@ func TestCATCachedProactiveCommand(t *testing.T) {
 			client := &Client{
 				transport:  transport,
 				slot:       1,
-				catService: ServiceCAT2,
-				clientIDs:  map[ServiceType]uint8{ServiceCAT2: 7},
+				catService: cat2.Service,
+				clientIDs:  map[ServiceType]uint8{cat2.Service: 7},
 			}
 
 			got, err := NewCAT(client).CachedProactiveCommand(context.Background(), tt.commandID)
@@ -571,7 +512,7 @@ func TestEventReportErrorMaskRejectsMalformedTLV(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, _, err := eventReportErrorMask(tlv.TLVs{tlv.Bytes(0x10, tt.value)}, 0x10)
+			err := checkEventReportRegistration(withResultTLV(tlv.TLVs{tlv.Bytes(0x10, tt.value)}), 1, 0)
 			if err == nil {
 				t.Fatal("eventReportErrorMask() error = nil, want non-nil")
 			}
@@ -587,22 +528,22 @@ func TestCATCommandsDecodeRawIndication(t *testing.T) {
 			calls: []transportCall{
 				{
 					check: func(req Request) {
-						if req.MessageID != MessageCATSetEventReport {
-							t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, MessageCATSetEventReport)
+						if req.MessageID != cat2.MessageSetEventReport {
+							t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, cat2.MessageSetEventReport)
 						}
 						assertTLV(t, req.TLVs, 0x10, []byte{0x01, 0x00, 0x00, 0x00})
 						assertTLV(t, req.TLVs, 0x12, []byte{0x01})
 					},
-					resp: successResponse(MessageCATSetEventReport),
+					resp: successResponse(cat2.MessageSetEventReport),
 				},
 				{
 					check: func(req Request) {
-						if req.MessageID != MessageReleaseClientID {
-							t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, MessageReleaseClientID)
+						if req.MessageID != ctl.MessageReleaseClientID {
+							t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, ctl.MessageReleaseClientID)
 						}
-						assertTLV(t, req.TLVs, 0x01, []byte{byte(ServiceCAT2), 7})
+						assertTLV(t, req.TLVs, 0x01, []byte{byte(cat2.Service), 7})
 					},
-					resp: successResponse(MessageReleaseClientID),
+					resp: successResponse(ctl.MessageReleaseClientID),
 				},
 			},
 		},
@@ -610,8 +551,8 @@ func TestCATCommandsDecodeRawIndication(t *testing.T) {
 	reader := &Client{
 		transport:  transport,
 		slot:       1,
-		catService: ServiceCAT2,
-		clientIDs:  map[ServiceType]uint8{ServiceCAT2: 7},
+		catService: cat2.Service,
+		clientIDs:  map[ServiceType]uint8{cat2.Service: 7},
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -652,20 +593,20 @@ func TestCATCommandsRejectsRegistrationErrorMask(t *testing.T) {
 		{
 			name: "raw",
 			raw:  0x01,
-			resp: successResponse(MessageCATSetEventReport, tlv.Uint(0x10, uint32(0x01))),
+			resp: successResponse(cat2.MessageSetEventReport, tlv.Uint(0x10, uint32(0x01))),
 			want: "registering QMI CAT events: raw mask 0x00000001 already registered by another control point",
 		},
 		{
 			name: "full function",
 			raw:  0x20,
 			full: 0x01,
-			resp: successResponse(MessageCATSetEventReport, tlv.Uint(0x12, uint32(0x01))),
+			resp: successResponse(cat2.MessageSetEventReport, tlv.Uint(0x12, uint32(0x01))),
 			want: "registering QMI CAT events: full-function mask 0x00000001 was not enabled",
 		},
 		{
 			name: "failed result with raw mask",
 			raw:  0x02,
-			resp: errorResponse(MessageCATSetEventReport, QMIErrorInvalidOperation, tlv.Uint(0x10, uint32(0x02))),
+			resp: errorResponse(cat2.MessageSetEventReport, QMIErrorInvalidOperation, tlv.Uint(0x10, uint32(0x02))),
 			want: "registering QMI CAT events: raw mask 0x00000002 already registered by another control point",
 		},
 	}
@@ -678,24 +619,24 @@ func TestCATCommandsRejectsRegistrationErrorMask(t *testing.T) {
 						t: t,
 						calls: []transportCall{{
 							check: func(req Request) {
-								if req.MessageID != MessageCATSetEventReport {
-									t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, MessageCATSetEventReport)
+								if req.MessageID != cat2.MessageSetEventReport {
+									t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, cat2.MessageSetEventReport)
 								}
 							},
 							resp: tt.resp,
 						}, {
 							check: func(req Request) {
-								if req.MessageID != MessageReleaseClientID {
-									t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, MessageReleaseClientID)
+								if req.MessageID != ctl.MessageReleaseClientID {
+									t.Fatalf("messageID = 0x%04X, want 0x%04X", req.MessageID, ctl.MessageReleaseClientID)
 								}
 							},
-							resp: successResponse(MessageReleaseClientID),
+							resp: successResponse(ctl.MessageReleaseClientID),
 						}},
 					},
 				},
 				slot:       1,
-				catService: ServiceCAT2,
-				clientIDs:  map[ServiceType]uint8{ServiceCAT2: 7},
+				catService: cat2.Service,
+				clientIDs:  map[ServiceType]uint8{cat2.Service: 7},
 			}
 
 			_, err := NewCAT(reader).Commands(context.Background(), tt.raw, tt.full)
@@ -710,8 +651,7 @@ func TestCATCommandsRejectsRegistrationErrorMask(t *testing.T) {
 }
 
 func TestDecodeCATCommandIgnoresGobiSetupEventListIndication(t *testing.T) {
-	var command CATCommand
-	err := command.UnmarshalTLVs(tlv.TLVs{
+	_, err := decodeCATCommand(tlv.TLVs{
 		tlv.Uint(0x16, uint32(0x0F)),
 	})
 	if err == nil {

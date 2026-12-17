@@ -3,22 +3,22 @@ package qmi
 import (
 	"testing"
 
-	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
 
 func TestAPNTypeMapping(t *testing.T) {
 	tests := []struct {
 		name  string
 		value APNType
-		want  qcom.WDSAPNTypeMask
+		want  uint64
 	}{
-		{name: "default", value: APNTypeDefault, want: qcom.WDSAPNTypeDefault},
-		{name: "IMS", value: APNTypeIMS, want: qcom.WDSAPNTypeIMS},
-		{name: "MMS", value: APNTypeMMS, want: qcom.WDSAPNTypeMMS},
-		{name: "tethering", value: APNTypeTethering, want: qcom.WDSAPNTypeDUN},
-		{name: "SUPL", value: APNTypeSUPL, want: qcom.WDSAPNTypeSUPL},
-		{name: "emergency", value: APNTypeEmergency, want: qcom.WDSAPNTypeEmergency},
-		{name: "mask", value: APNTypeDefault | APNTypeIMS, want: qcom.WDSAPNTypeDefault | qcom.WDSAPNTypeIMS},
+		{name: "default", value: APNTypeDefault, want: wds.APNTypeMaskDefault},
+		{name: "IMS", value: APNTypeIMS, want: wds.APNTypeMaskIMS},
+		{name: "MMS", value: APNTypeMMS, want: wds.APNTypeMaskMms},
+		{name: "tethering", value: APNTypeTethering, want: wds.APNTypeMaskDun},
+		{name: "SUPL", value: APNTypeSUPL, want: wds.APNTypeMaskSupl},
+		{name: "emergency", value: APNTypeEmergency, want: wds.APNTypeMaskEmergency},
+		{name: "mask", value: APNTypeDefault | APNTypeIMS, want: wds.APNTypeMaskDefault | wds.APNTypeMaskIMS},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

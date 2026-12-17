@@ -7,6 +7,8 @@ import (
 	"slices"
 
 	qc "github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/cat2"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
 	simcard "github.com/damonto/wwan-go/sim/card"
 	"github.com/damonto/wwan-go/sim/command"
 	"github.com/damonto/wwan-go/sim/simfile"
@@ -242,7 +244,7 @@ func qcomResponseKind(command qc.CATCommand) stkResponseKind {
 	if !command.ExpectedResponseKnown {
 		return stkResponseDefault
 	}
-	if command.ExpectedResponse == qc.CATExpectedResponseEventConfirmation {
+	if command.ExpectedResponse == cat2.ExpectedResponseEventConf {
 		return stkResponseEventConfirmation
 	}
 	return stkResponseTerminal
@@ -253,7 +255,7 @@ func (r *QCOM) Envelope(ctx context.Context, envelope []byte) (stk.EnvelopeRespo
 	if err != nil {
 		return stk.EnvelopeResponse{}, err
 	}
-	resp, err := cat.Envelope(ctx, envelope, stk.EnvelopeType(envelope))
+	resp, err := cat.Envelope(ctx, envelope, cat2.EnvCmdType(stk.EnvelopeType(envelope)))
 	if err != nil {
 		return stk.EnvelopeResponse{}, err
 	}
@@ -322,7 +324,7 @@ func (r *QCOM) fileAttributes(ctx context.Context, file simcard.FileRef) (qc.Fil
 func (r *QCOM) files(file simcard.FileRef) ([]qc.File, error) {
 	path := qcomFilePath(file)
 	if len(file.AID) == 0 {
-		return []qc.File{{Session: qc.SessionPrimaryGWProvisioning, Path: path}}, nil
+		return []qc.File{{Session: uim.SessionTypePrimaryGW, Path: path}}, nil
 	}
 	if hasPrefix(file.AID, qcomISIMAIDPrefix) {
 		cardSession, err := qcomCardSession(r.client.Slot())
@@ -339,53 +341,46 @@ func (r *QCOM) files(file simcard.FileRef) ([]qc.File, error) {
 		}, nil
 	}
 	if hasPrefix(file.AID, qcomUSIMAIDPrefix) {
-		return []qc.File{{Session: qc.SessionPrimaryGWProvisioning, Path: path}}, nil
+		return []qc.File{{Session: uim.SessionTypePrimaryGW, Path: path}}, nil
 	}
-	return []qc.File{{Session: qc.SessionPrimaryGWProvisioning, AID: slices.Clone(file.AID), Path: path}}, nil
+	return []qc.File{{Session: uim.SessionTypePrimaryGW, AID: slices.Clone(file.AID), Path: path}}, nil
 }
 
-func (r *QCOM) authRequests(req simcard.AuthenticateRequest) ([]qc.AuthenticateRequest, error) {
-	ctx := qc.AuthContext3G
-	if req.EAPAKA || hasPrefix(req.AID, qcomISIMAIDPrefix) {
-		ctx = qc.AuthContextIMSAKA
+func (r *QCOM) authRequests(req simcard.AuthenticateRequest) ([]uim.AuthenticateRequest, error) {
+	if len(req.Rand) > 255 || len(req.AUTN) > 255 {
+		return nil, errors.New("authentication challenge exceeds one-byte length")
 	}
-	if len(req.AID) == 0 {
-		return []qc.AuthenticateRequest{{
-			Session: qc.SessionPrimaryGWProvisioning,
-			Context: ctx,
-			Rand:    slices.Clone(req.Rand),
-			AUTN:    slices.Clone(req.AUTN),
-		}}, nil
+	auth := uim.AuthContext3gSec
+	isim := hasPrefix(req.AID, qcomISIMAIDPrefix)
+	if req.EAPAKA || isim {
+		auth = uim.AuthContextIMSAKASec
 	}
-	if hasPrefix(req.AID, qcomISIMAIDPrefix) {
-		cardSession, err := qcomCardSession(r.client.Slot())
-		if err != nil {
-			return nil, err
+	// The UICC challenge is two length-prefixed values inside the IDL data field.
+	data := append([]byte{byte(len(req.Rand))}, req.Rand...)
+	data = append(data, byte(len(req.AUTN)))
+	data = append(data, req.AUTN...)
+	aid := req.AID
+	if hasPrefix(aid, qcomUSIMAIDPrefix) {
+		aid = nil
+	}
+	makeRequest := func(session uim.SessionType) uim.AuthenticateRequest {
+		return uim.AuthenticateRequest{
+			SessionInformation: uim.SessionInformationType{SessionType: session, AID: slices.Clone(aid)},
+			AuthenticationData: uim.AuthenticationDataType{Context: auth, Data: data},
 		}
-		nonProvisioningSession, err := qcomNonProvisioningSession(r.client.Slot())
-		if err != nil {
-			return nil, err
-		}
-		return []qc.AuthenticateRequest{
-			{Session: cardSession, AID: slices.Clone(req.AID), Context: ctx, Rand: slices.Clone(req.Rand), AUTN: slices.Clone(req.AUTN)},
-			{Session: nonProvisioningSession, AID: slices.Clone(req.AID), Context: ctx, Rand: slices.Clone(req.Rand), AUTN: slices.Clone(req.AUTN)},
-		}, nil
 	}
-	if hasPrefix(req.AID, qcomUSIMAIDPrefix) {
-		return []qc.AuthenticateRequest{{
-			Session: qc.SessionPrimaryGWProvisioning,
-			Context: ctx,
-			Rand:    slices.Clone(req.Rand),
-			AUTN:    slices.Clone(req.AUTN),
-		}}, nil
+	if !isim {
+		return []uim.AuthenticateRequest{makeRequest(uim.SessionTypePrimaryGW)}, nil
 	}
-	return []qc.AuthenticateRequest{{
-		Session: qc.SessionPrimaryGWProvisioning,
-		AID:     slices.Clone(req.AID),
-		Context: ctx,
-		Rand:    slices.Clone(req.Rand),
-		AUTN:    slices.Clone(req.AUTN),
-	}}, nil
+	card, err := qcomCardSession(r.client.Slot())
+	if err != nil {
+		return nil, err
+	}
+	nonProvisioning, err := qcomNonProvisioningSession(r.client.Slot())
+	if err != nil {
+		return nil, err
+	}
+	return []uim.AuthenticateRequest{makeRequest(card), makeRequest(nonProvisioning)}, nil
 }
 
 func qcomFilePath(file simcard.FileRef) []byte {
@@ -398,35 +393,35 @@ func qcomFilePath(file simcard.FileRef) []byte {
 	return joinBytes(masterFile, file.Path)
 }
 
-func qcomCardSession(slot uint8) (qc.Session, error) {
+func qcomCardSession(slot uint8) (uim.SessionType, error) {
 	switch slot {
 	case 1:
-		return qc.SessionCardSlot1, nil
+		return uim.SessionTypeCardOnSlot1, nil
 	case 2:
-		return qc.SessionCardSlot2, nil
+		return uim.SessionTypeCardOnSlot2, nil
 	case 3:
-		return qc.SessionCardSlot3, nil
+		return uim.SessionTypeCardOnSlot3, nil
 	case 4:
-		return qc.SessionCardSlot4, nil
+		return uim.SessionTypeCardOnSlot4, nil
 	case 5:
-		return qc.SessionCardSlot5, nil
+		return uim.SessionTypeCardOnSlot5, nil
 	default:
 		return 0, fmt.Errorf("mapping card session: slot %d is out of range", slot)
 	}
 }
 
-func qcomNonProvisioningSession(slot uint8) (qc.Session, error) {
+func qcomNonProvisioningSession(slot uint8) (uim.SessionType, error) {
 	switch slot {
 	case 1:
-		return qc.SessionNonProvisioningSlot1, nil
+		return uim.SessionTypeNonprovisioningSlot1, nil
 	case 2:
-		return qc.SessionNonProvisioningSlot2, nil
+		return uim.SessionTypeNonprovisioningSlot2, nil
 	case 3:
-		return qc.SessionNonProvisioningSlot3, nil
+		return uim.SessionTypeNonprovisioningSlot3, nil
 	case 4:
-		return qc.SessionNonProvisioningSlot4, nil
+		return uim.SessionTypeNonprovisioningSlot4, nil
 	case 5:
-		return qc.SessionNonProvisioningSlot5, nil
+		return uim.SessionTypeNonprovisioningSlot5, nil
 	default:
 		return 0, fmt.Errorf("mapping nonprovisioning session: slot %d is out of range", slot)
 	}

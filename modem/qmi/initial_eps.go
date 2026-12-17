@@ -7,57 +7,69 @@ import (
 	"math"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
 
 func (b *Backend) InitialEPSBearer(ctx context.Context) (InitialEPSConfig, error) {
-	parameters, err := b.client.WDSLTEAttachParameters(ctx)
+	parameters, err := qcom.Call(ctx, b.client, &wds.GetLTEAttachParamsRequest{})
 	if errors.Is(err, qcom.QMIErrorInformationUnavailable) {
 		return InitialEPSConfig{}, nil
 	}
 	if err != nil {
 		return InitialEPSConfig{}, err
 	}
-	result := InitialEPSConfig{}
-	if parameters.APNKnown {
-		result.APN = parameters.APN
+	for _, addr := range []*wds.RuntimeIPv6AddrType{parameters.IPv6Addr, parameters.IPv6GatewayAddr} {
+		if addr != nil && addr.IPv6PrefixLength > 128 {
+			return InitialEPSConfig{}, fmt.Errorf("reading LTE attach: invalid IPv6 prefix length %d", addr.IPv6PrefixLength)
+		}
 	}
-	if parameters.IPSupportKnown {
-		result.IPFamily = ipFamilyFromAttachSupport(parameters.IPSupport)
+	result := InitialEPSConfig{APN: valueOrZero(parameters.APNString)}
+	if parameters.IPType != nil {
+		result.IPFamily = ipFamilyFromAttachSupport(*parameters.IPType)
 	}
-	if list, listErr := b.client.WDSLTEAttachPDNList(ctx); listErr == nil && list.CurrentKnown && len(list.Current) > 0 {
-		result.ProfileID = int32(list.Current[0])
+	if list, listErr := b.attachProfiles(ctx); listErr == nil && len(list) > 0 {
+		result.ProfileID = int32(list[0])
 	}
 	return result, nil
 }
 
+func (b *Backend) attachProfiles(ctx context.Context) ([]uint16, error) {
+	r, err := qcom.Call(ctx, b.client, &wds.GetLTEAttachPDNListRequest{})
+	if err != nil {
+		return nil, err
+	}
+	return valueOrZero(r.AttachPDNList), nil
+}
+
 func (b *Backend) InitialEPSSettings(ctx context.Context) (InitialEPSConfig, error) {
-	list, err := b.client.WDSLTEAttachPDNList(ctx)
+	list, err := b.attachProfiles(ctx)
 	if err != nil {
 		return InitialEPSConfig{}, err
 	}
-	if !list.CurrentKnown || len(list.Current) == 0 {
+	if len(list) == 0 {
 		return b.InitialEPSBearer(ctx)
 	}
-	if list.Current[0] > math.MaxUint8 {
-		return InitialEPSConfig{}, fmt.Errorf("reading initial EPS settings: profile ID %d exceeds 255", list.Current[0])
+	if list[0] > math.MaxUint8 {
+		return InitialEPSConfig{}, fmt.Errorf("reading initial EPS settings: profile ID %d exceeds 255", list[0])
 	}
-	settings, err := b.client.WDSProfileSettings(ctx, qcom.WDSProfileID{Type: qcom.WDSProfileType3GPP, Index: uint8(list.Current[0])})
+	id := wds.ProfileIdentifierType{ProfileType: wds.ProfileType3GPP, ProfileIndex: uint8(list[0])}
+	settings, err := qcom.Call(ctx, b.client, &wds.GetProfileSettingsRequest{Profile: id})
 	if err != nil {
-		return InitialEPSConfig{}, fmt.Errorf("reading initial EPS profile %d: %w", list.Current[0], err)
+		return InitialEPSConfig{}, fmt.Errorf("reading initial EPS profile %d: %w", list[0], err)
 	}
-	return initialEPSFromProfile(profileFromSettings(settings)), nil
+	return initialEPSFromProfile(profileFromSettings(id, settings)), nil
 }
 
 func (b *Backend) SetInitialEPSSettings(ctx context.Context, cfg InitialEPSConfig) (InitialEPSConfig, error) {
-	list, err := b.client.WDSLTEAttachPDNList(ctx)
+	list, err := b.attachProfiles(ctx)
 	if err != nil {
 		return InitialEPSConfig{}, fmt.Errorf("reading initial EPS profile list: %w", err)
 	}
 	profileID := cfg.ProfileID
 	profileKnown := profileID != 0
 	created := false
-	if !profileKnown && list.CurrentKnown && len(list.Current) > 0 {
-		profileID = int32(list.Current[0])
+	if !profileKnown && len(list) > 0 {
+		profileID = int32(list[0])
 	}
 	if profileID > math.MaxUint8 {
 		return InitialEPSConfig{}, fmt.Errorf("setting initial EPS settings: profile ID %d exceeds 255", profileID)
@@ -96,14 +108,12 @@ func (b *Backend) SetInitialEPSSettings(ctx context.Context, cfg InitialEPSConfi
 	}
 
 	profiles := []uint16{uint16(profileID)}
-	if list.CurrentKnown {
-		for _, current := range list.Current {
-			if current != uint16(profileID) {
-				profiles = append(profiles, current)
-			}
+	for _, current := range list {
+		if current != uint16(profileID) {
+			profiles = append(profiles, current)
 		}
 	}
-	action := qcom.WDSAttachPDNListNoAction
+	action := wds.AttachPDNListActionNone
 	if err := b.client.WDSSetLTEAttachPDNList(ctx, profiles, &action); err != nil {
 		setErr := fmt.Errorf("setting initial EPS profile list: %w", err)
 		if created {
@@ -114,13 +124,13 @@ func (b *Backend) SetInitialEPSSettings(ctx context.Context, cfg InitialEPSConfi
 	return b.InitialEPSSettings(ctx)
 }
 
-func ipFamilyFromAttachSupport(value qcom.WDSIPSupportType) IPFamily {
+func ipFamilyFromAttachSupport(value wds.IPSupportType) IPFamily {
 	switch value {
-	case qcom.WDSIPSupportIPv4:
+	case wds.IPSupportTypeIPv4:
 		return IPFamilyIPv4
-	case qcom.WDSIPSupportIPv6:
+	case wds.IPSupportTypeIPv6:
 		return IPFamilyIPv6
-	case qcom.WDSIPSupportIPv4v6:
+	case wds.IPSupportTypeIpv4v6:
 		return IPFamilyIPv4v6
 	default:
 		return IPFamilyUnknown

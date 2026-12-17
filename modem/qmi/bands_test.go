@@ -7,12 +7,13 @@ import (
 	"testing"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/nas"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
 
 func TestBackendBandsReadsConcretePreference(t *testing.T) {
 	backend := newRadioTestBackend(t,
-		expectRadioRequest(t, qcom.ServiceNAS, qcom.MessageNASGetSystemSelectionPreference,
+		expectRadioRequest(t, nas.Service, nas.MessageGetSystemSelectionPreference,
 			uint64TLV(0x15, uint64(1)<<40)),
 	)
 
@@ -27,18 +28,18 @@ func TestBackendBandsReadsConcretePreference(t *testing.T) {
 }
 
 func TestBackendBandsReadsNRPreferences(t *testing.T) {
-	bandValue := func(t *testing.T, bands qcom.NASNR5GBandPreference) []byte {
+	bandValue := func(t *testing.T, bands nas.NR5GBandPrefMaskType) []byte {
 		t.Helper()
-		value, err := bands.MarshalBinary()
+		value, err := binary.Append(nil, binary.LittleEndian, bands)
 		if err != nil {
 			t.Fatalf("marshal NR bands: %v", err)
 		}
 		return value
 	}
 
-	sa := qcom.NASNR5GBandPreference{Bits65To128: uint64(1) << (78 - 65)}
-	nsa := qcom.NASNR5GBandPreference{Bits1To64: uint64(1) << (41 - 1)}
-	deprecated := qcom.NASNR5GBandPreference{Bits1To64: 1}
+	sa := nas.NR5GBandPrefMaskType{Bits65To128: uint64(1) << (78 - 65)}
+	nsa := nas.NR5GBandPrefMaskType{Bits1To64: uint64(1) << (41 - 1)}
+	deprecated := nas.NR5GBandPrefMaskType{Bits1To64: 1}
 	want := []Band{
 		{Technology: TechnologyNR5GNSA | TechnologyNR5GSA, Number: 41},
 		{Technology: TechnologyNR5GNSA | TechnologyNR5GSA, Number: 78},
@@ -84,7 +85,7 @@ func TestBackendBandsReadsNRPreferences(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			backend := newRadioTestBackend(t,
-				expectRadioRequest(t, qcom.ServiceNAS, qcom.MessageNASGetSystemSelectionPreference, tt.tlvs...),
+				expectRadioRequest(t, nas.Service, nas.MessageGetSystemSelectionPreference, tt.tlvs...),
 			)
 
 			got, err := backend.Bands(t.Context())
@@ -109,7 +110,7 @@ func TestBackendBandsRejectsUnavailablePreference(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			backend := newRadioTestBackend(t,
-				expectRadioRequest(t, qcom.ServiceNAS, qcom.MessageNASGetSystemSelectionPreference, tt.tlvs...),
+				expectRadioRequest(t, nas.Service, nas.MessageGetSystemSelectionPreference, tt.tlvs...),
 			)
 			if _, err := backend.Bands(t.Context()); err == nil {
 				t.Fatal("Bands() error = nil, want non-nil")
@@ -132,21 +133,21 @@ func TestBackendSetBandsRejectsEmptySelection(t *testing.T) {
 }
 
 func TestBackendSetBandsUsesExtendedLTEPreference(t *testing.T) {
-	var current qcom.NASLTEBandPreferenceExtended
-	currentValue, err := current.MarshalBinary()
+	var current nas.LTEBandPrefMaskExtType
+	currentValue, err := binary.Append(nil, binary.LittleEndian, current)
 	if err != nil {
 		t.Fatalf("marshal current LTE bands: %v", err)
 	}
-	want := qcom.NASLTEBandPreferenceExtended{Bits65To128: 1 << (66 - 65)}
-	wantValue, err := want.MarshalBinary()
+	want := nas.LTEBandPrefMaskExtType{Bits65To128: 1 << (66 - 65)}
+	wantValue, err := binary.Append(nil, binary.LittleEndian, want)
 	if err != nil {
 		t.Fatalf("marshal wanted LTE bands: %v", err)
 	}
 	backend := newRadioTestBackend(t,
-		expectRadioRequest(t, qcom.ServiceNAS, qcom.MessageNASGetSystemSelectionPreference,
+		expectRadioRequest(t, nas.Service, nas.MessageGetSystemSelectionPreference,
 			tlv.Bytes(0x23, currentValue)),
 		func(req qcom.Request) (qcom.Response, error) {
-			if req.Service != qcom.ServiceNAS || req.MessageID != qcom.MessageNASSetSystemSelectionPreference {
+			if req.Service != nas.Service || req.MessageID != nas.MessageSetSystemSelectionPreference {
 				t.Fatalf("unexpected QMI request: service=%#x message=%#x", req.Service, req.MessageID)
 			}
 			got, ok := tlv.Value(req.TLVs, 0x24)
@@ -169,7 +170,7 @@ func TestBackendSetBandsUsesExtendedLTEPreference(t *testing.T) {
 
 func TestBackendSetBandsUsesLegacyLTEPreference(t *testing.T) {
 	backend := newRadioTestBackend(t,
-		expectRadioRequest(t, qcom.ServiceNAS, qcom.MessageNASGetSystemSelectionPreference,
+		expectRadioRequest(t, nas.Service, nas.MessageGetSystemSelectionPreference,
 			uint64TLV(0x15, 0)),
 		func(req qcom.Request) (qcom.Response, error) {
 			got, ok := tlv.Value(req.TLVs, 0x15)
@@ -193,31 +194,31 @@ func TestBackendSetBandsUsesSplitNRPreferences(t *testing.T) {
 	tests := []struct {
 		name string
 		band Band
-		want qcom.NASNR5GBandPreference
+		want nas.NR5GBandPrefMaskType
 	}{
 		{
 			name: "combined NR family",
 			band: Band{Technology: TechnologyNR5GNSA | TechnologyNR5GSA, Number: 78},
-			want: qcom.NASNR5GBandPreference{Bits65To128: uint64(1) << (78 - 65)},
+			want: nas.NR5GBandPrefMaskType{Bits65To128: uint64(1) << (78 - 65)},
 		},
 		{
 			name: "NSA input",
 			band: Band{Technology: TechnologyNR5GNSA, Number: 41},
-			want: qcom.NASNR5GBandPreference{Bits1To64: uint64(1) << (41 - 1)},
+			want: nas.NR5GBandPrefMaskType{Bits1To64: uint64(1) << (41 - 1)},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			want, err := tt.want.MarshalBinary()
+			want, err := binary.Append(nil, binary.LittleEndian, tt.want)
 			if err != nil {
 				t.Fatalf("marshal NR bands: %v", err)
 			}
 			backend := newRadioTestBackend(t,
-				expectRadioRequest(t, qcom.ServiceNAS, qcom.MessageNASGetSystemSelectionPreference,
+				expectRadioRequest(t, nas.Service, nas.MessageGetSystemSelectionPreference,
 					tlv.Bytes(0x2C, make([]byte, 64)),
 					tlv.Bytes(0x2D, make([]byte, 64))),
 				func(req qcom.Request) (qcom.Response, error) {
-					if req.Service != qcom.ServiceNAS || req.MessageID != qcom.MessageNASSetSystemSelectionPreference {
+					if req.Service != nas.Service || req.MessageID != nas.MessageSetSystemSelectionPreference {
 						t.Fatalf("unexpected QMI request: service=%#x message=%#x", req.Service, req.MessageID)
 					}
 					if _, ok := tlv.Value(req.TLVs, 0x2B); ok {
@@ -242,7 +243,7 @@ func TestBackendSetBandsUsesSplitNRPreferences(t *testing.T) {
 
 func TestBackendSetBandsRejectsDeprecatedNRPreference(t *testing.T) {
 	backend := newRadioTestBackend(t,
-		expectRadioRequest(t, qcom.ServiceNAS, qcom.MessageNASGetSystemSelectionPreference,
+		expectRadioRequest(t, nas.Service, nas.MessageGetSystemSelectionPreference,
 			tlv.Bytes(0x28, make([]byte, 64))),
 	)
 

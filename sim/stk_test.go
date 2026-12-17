@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/cat2"
+
 	stkpkg "github.com/damonto/wwan-go/sim/stk"
 	"github.com/damonto/wwan-go/sim/tlv"
 )
@@ -423,7 +425,7 @@ func TestQCOMResponseKind(t *testing.T) {
 		{
 			name: "terminal response",
 			cmd: qcom.CATCommand{
-				ExpectedResponse:      qcom.CATExpectedResponseTerminalResponse,
+				ExpectedResponse:      cat2.ExpectedResponseTr,
 				ExpectedResponseKnown: true,
 			},
 			want: stkResponseTerminal,
@@ -431,7 +433,7 @@ func TestQCOMResponseKind(t *testing.T) {
 		{
 			name: "event confirmation",
 			cmd: qcom.CATCommand{
-				ExpectedResponse:      qcom.CATExpectedResponseEventConfirmation,
+				ExpectedResponse:      cat2.ExpectedResponseEventConf,
 				ExpectedResponseKnown: true,
 			},
 			want: stkResponseEventConfirmation,

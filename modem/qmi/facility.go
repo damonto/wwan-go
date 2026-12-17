@@ -5,13 +5,14 @@ import (
 	"fmt"
 
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/dms"
 )
 
 func (b *Backend) FacilityLocks(ctx context.Context) ([]FacilityLock, error) {
 	facilities := []Facility{FacilityNetwork, FacilityNetworkSubset, FacilityServiceProvider, FacilityCorporate}
 	result := make([]FacilityLock, 0, len(facilities))
 	for _, facility := range facilities {
-		status, err := b.client.DMSGetCKStatus(ctx, uimFacility(facility))
+		status, err := qcom.Call(ctx, b.client, &dms.UIMGetCkStatusRequest{Facility: uimFacility(facility)})
 		if err != nil {
 			if isUnsupported(err) {
 				return nil, fmt.Errorf("reading facility %d: %w: %w", facility, ErrNotSupported, err)
@@ -20,24 +21,26 @@ func (b *Backend) FacilityLocks(ctx context.Context) ([]FacilityLock, error) {
 		}
 		result = append(result, FacilityLock{
 			Facility:       facility,
-			Enabled:        status.FacilityState != qcom.DMSFacilityDeactivated,
-			Blocked:        status.FacilityState == qcom.DMSFacilityBlocked,
-			VerifyRetries:  uint32(status.VerifyRetries),
-			UnblockRetries: uint32(status.UnblockRetries),
+			Enabled:        status.FacilityInfo.FacilityState != dms.FacilityDeactivated,
+			Blocked:        status.FacilityInfo.FacilityState == dms.FacilityBlocked,
+			VerifyRetries:  uint32(status.FacilityInfo.VerifyRetiesLeft),
+			UnblockRetries: uint32(status.FacilityInfo.UnblockRetriesLeft),
 		})
 	}
 	return result, nil
 }
 
 func (b *Backend) SetFacilityLock(ctx context.Context, facility Facility, enabled bool, key string) error {
-	state := qcom.DMSFacilityDeactivated
+	state := dms.FacilityDeactivated
 	if enabled {
-		state = qcom.DMSFacilityActivated
+		state = dms.FacilityActivated
 	}
-	_, err := b.client.DMSSetCKProtection(ctx, qcom.DMSCKProtectionRequest{
-		Facility: uimFacility(facility),
-		State:    state,
-		Key:      key,
+	_, err := qcom.Call(ctx, b.client, &dms.UIMSetCkProtectionRequest{
+		FacilitySetCkInfo: dms.FacilitySetCkInfoType{
+			Facility:      uimFacility(facility),
+			FacilityState: state,
+			FacilityCk:    key,
+		},
 	})
 	if err != nil {
 		return err
@@ -46,22 +49,27 @@ func (b *Backend) SetFacilityLock(ctx context.Context, facility Facility, enable
 }
 
 func (b *Backend) UnblockFacilityLock(ctx context.Context, facility Facility, key string) error {
-	_, err := b.client.DMSUnblockCK(ctx, qcom.DMSCKUnblockRequest{Facility: uimFacility(facility), Key: key})
+	_, err := qcom.Call(ctx, b.client, &dms.UIMUnblockCkRequest{
+		FacilityUnblockInfo: dms.FacilityUnblockInfoType{
+			Facility:          uimFacility(facility),
+			FacilityUnblockCk: key,
+		},
+	})
 	if err != nil {
 		return err
 	}
 	return nil
 }
 
-func uimFacility(facility Facility) qcom.DMSUIMFacility {
+func uimFacility(facility Facility) dms.GSMPersoFacility {
 	switch facility {
 	case FacilityNetworkSubset:
-		return qcom.DMSUIMFacilityNetworkSubset
+		return dms.PersoFacilityNetworkSubset
 	case FacilityServiceProvider:
-		return qcom.DMSUIMFacilityServiceProvider
+		return dms.PersoFacilityServiceProvider
 	case FacilityCorporate:
-		return qcom.DMSUIMFacilityCorporate
+		return dms.PersoFacilityCorporate
 	default:
-		return qcom.DMSUIMFacilityNetwork
+		return dms.PersoFacilityNetwork
 	}
 }

@@ -8,6 +8,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/damonto/wwan-go/qcom/idl/nas"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
 
 const DefaultIMSPDNAPN = "ims"
@@ -15,7 +18,7 @@ const DefaultIMSPDNAPN = "ims"
 // IMSPDNConfig describes the modem-side IMS PDN request.
 type IMSPDNConfig struct {
 	APN               string
-	IPPreference      WDSIPPreference
+	IPPreference      wds.IPFamilyPreference
 	ProfileIndex      uint8
 	RequestTimeout    time.Duration
 	MuxDataPort       *WDSMuxDataPort
@@ -55,7 +58,7 @@ func (c *Client) OpenIMSPDN(ctx context.Context, cfg IMSPDNConfig) (*IMSPDNSessi
 	if cfg.APN == "" {
 		cfg.APN = DefaultIMSPDNAPN
 	}
-	callType := WDSCallTypeEmbedded
+	callType := wds.CallTypeEmbeddedCall
 	pdnCfg := pdnOpenConfig{
 		PDNConfig: PDNConfig{
 			APN:               cfg.APN,
@@ -67,14 +70,14 @@ func (c *Client) OpenIMSPDN(ctx context.Context, cfg IMSPDNConfig) (*IMSPDNSessi
 			LegacyMuxFallback: cfg.LegacyMuxFallback,
 			CallType:          &callType,
 		},
-		technology: WDSTechnologyPreference3GPP,
+		technology: wds.MaskTechPref3GPP,
 		requestedSettings: WDSRuntimeRequestedIMSSettings |
 			WDSRuntimeRequestedNetworkSettings,
 		profileIPFamily: cfg.LegacyMuxDataPort != 0,
 	}
 	pdn, err := c.openPDN(ctx, pdnCfg)
 	if err != nil && !pdnCfg.profileIPFamily &&
-		(cfg.IPPreference == WDSIPPreferenceDefault || cfg.IPPreference == WDSIPPreferenceUnspecified) {
+		(cfg.IPPreference == WDSIPPreferenceDefault || cfg.IPPreference == wds.IPFamilyPrefUnspec) {
 		if restricted, ok := wdsRestrictedIPPreference(err); ok {
 			initialErr := err
 			pdnCfg.IPPreference = restricted
@@ -92,7 +95,7 @@ func (c *Client) OpenIMSPDN(ctx context.Context, cfg IMSPDNConfig) (*IMSPDNSessi
 	}
 
 	session := &IMSPDNSession{pdn: pdn}
-	nasClientID, releaseNASClient, err := c.sessionServiceClientID(ctx, ServiceNAS)
+	nasClientID, releaseNASClient, err := c.sessionServiceClientID(ctx, nas.Service)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("opening IMS PDN: open NAS client: %w", err), pdn.Close())
 	}
@@ -111,24 +114,24 @@ func (c *Client) OpenIMSPDN(ctx context.Context, cfg IMSPDNConfig) (*IMSPDNSessi
 		PDNInfo:       pdn.Info(),
 		PCSCFIPs:      pcscfIPs,
 		IMCN:          imcn,
-		VoPSKnown:     sys.VoPSKnown,
-		VoPSSupported: sys.VoPSSupported,
+		VoPSKnown:     sys.LTEIMSVoiceAvail != nil,
+		VoPSSupported: sys.LTEIMSVoiceAvail != nil && *sys.LTEIMSVoiceAvail != 0,
 	}
 	return session, nil
 }
 
-func wdsRestrictedIPPreference(err error) (WDSIPPreference, bool) {
+func wdsRestrictedIPPreference(err error) (wds.IPFamilyPreference, bool) {
 	switch {
 	case errors.Is(err, ErrWDSIPv4Only):
-		return WDSIPPreferenceIPv4, true
+		return wds.IPFamilyPrefIPv4, true
 	case errors.Is(err, ErrWDSIPv6Only):
-		return WDSIPPreferenceIPv6, true
+		return wds.IPFamilyPrefIPv6, true
 	default:
 		return 0, false
 	}
 }
 
-// Info returns a defensive copy of the IMS PDN state.
+// Info returns an independent snapshot of the negotiated session.
 func (s *IMSPDNSession) Info() IMSPDNInfo {
 	if s == nil {
 		return IMSPDNInfo{}
@@ -153,7 +156,7 @@ func (s *IMSPDNSession) Close() error {
 			err = errors.Join(err, s.pdn.Close())
 		}
 		if s.releaseNASClient && s.pdn != nil {
-			err = errors.Join(err, s.pdn.client.releaseServiceClientID(ctx, ServiceNAS, s.nasClientID))
+			err = errors.Join(err, s.pdn.client.releaseServiceClientID(ctx, nas.Service, s.nasClientID))
 		}
 		s.nasClientID = 0
 		s.releaseNASClient = false
@@ -162,18 +165,22 @@ func (s *IMSPDNSession) Close() error {
 	return s.closeErr
 }
 
-func (s *IMSPDNSession) nasSysInfo(ctx context.Context) (NASSysInfo, error) {
-	req := NASGetSysInfoRequest{ClientID: s.nasClientID, Timeout: s.pdn.timeout}.Request()
+func (s *IMSPDNSession) nasSysInfo(ctx context.Context) (nas.GetSysInfoResponse, error) {
+	req, err := NewRequest(&nas.GetSysInfoRequest{})
+	if err != nil {
+		return nas.GetSysInfoResponse{}, err
+	}
+	req.ClientID, req.Timeout = s.nasClientID, s.pdn.timeout
 	resp, err := s.pdn.client.requestServiceWithTimeout(ctx, req.Service, req.ClientID, req.MessageID, req.TLVs, req.Timeout)
 	if err != nil {
-		return NASSysInfo{}, err
+		return nas.GetSysInfoResponse{}, err
 	}
 	if err := resultOK(resp); err != nil {
-		return NASSysInfo{}, err
+		return nas.GetSysInfoResponse{}, err
 	}
-	var parsed NASGetSysInfoResponse
+	var parsed nas.GetSysInfoResponse
 	if err := parsed.UnmarshalTLVs(resp.TLVs); err != nil {
-		return NASSysInfo{}, err
+		return nas.GetSysInfoResponse{}, err
 	}
-	return parsed.SysInfo, nil
+	return parsed, nil
 }

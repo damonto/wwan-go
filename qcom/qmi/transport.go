@@ -12,7 +12,8 @@ import (
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
-	"github.com/damonto/wwan-go/qcom/internal/transport"
+	"github.com/damonto/wwan-go/qcom/idl/ctl"
+	"github.com/damonto/wwan-go/qcom/transport"
 )
 
 type QMUXHeader struct {
@@ -80,6 +81,7 @@ type transportCore struct {
 	mu            sync.Mutex
 	pending       map[messageKey]chan responseResult
 	pendingOwners map[messageKey]*transportLease
+	guards        map[clientAddress]clientAccess
 	subs          map[uint64]*subscription
 	nextSub       uint64
 	terminalErr   error
@@ -133,6 +135,11 @@ func (t *Transport) closeLease() {
 	}
 
 	t.mu.Lock()
+	for addr, access := range t.guards {
+		if access.owner == t.lease {
+			t.guards[addr] = clientAccess{}
+		}
+	}
 	var pending []chan responseResult
 	for key, owner := range t.pendingOwners {
 		if owner != t.lease {
@@ -191,12 +198,12 @@ func (t *Transport) Dispatch(ctx context.Context, req qcom.Request) (func() (qco
 	waitCtx, cancel := transport.RequestContext(ctx, req.Timeout)
 
 	key := messageKey{
-		service: qcom.ServiceControl,
+		service: ctl.Service,
 		client:  req.ClientID,
 		txn:     req.TransactionID,
 		message: req.MessageID,
 	}
-	if req.Service != qcom.ServiceControl {
+	if req.Service != ctl.Service {
 		key.service = req.Service
 	}
 	result := make(chan responseResult, 1)
@@ -207,15 +214,33 @@ func (t *Transport) Dispatch(ctx context.Context, req qcom.Request) (func() (qco
 	t.startReader()
 
 	if err := t.writeGate.Acquire(waitCtx); err != nil {
-		t.removePending(key)
+		t.expirePending(key, result)
 		cancel()
 		return nil, err
+	}
+	// A CID can be revoked while a request waits behind another writer.
+	addr := clientAddress{req.Service, req.ClientID}
+	if req.Service == ctl.Service && req.MessageID == ctl.MessageReleaseClientID {
+		addr, _ = releaseAddress(req.TLVs)
+	}
+	t.mu.Lock()
+	revoked := t.revokedLocked(addr)
+	pending := t.pending[key] == result
+	t.mu.Unlock()
+	if revoked || !pending {
+		t.writeGate.Release()
+		cancel()
+		if t.expirePending(key, result) {
+			return nil, qcom.ErrClientIDRevoked
+		}
+		outcome := <-result
+		return func() (qcom.Response, error) { return outcome.resp, outcome.err }, nil
 	}
 	deadline, hasDeadline := waitCtx.Deadline()
 	if hasDeadline {
 		if err := t.conn.SetWriteDeadline(deadline); err != nil {
 			t.writeGate.Release()
-			t.removePending(key)
+			t.expirePending(key, result)
 			cancel()
 			return nil, fmt.Errorf("setting QMI write deadline: %w", err)
 		}
@@ -282,7 +307,7 @@ func (t *Transport) Dispatch(ctx context.Context, req qcom.Request) (func() (qco
 }
 
 func isClientIDAllocation(req qcom.Request) bool {
-	return req.Service == qcom.ServiceControl && req.MessageID == qcom.MessageAllocateClientID
+	return req.Service == ctl.Service && req.MessageID == ctl.MessageGetClientID
 }
 
 func (t *Transport) failUncertainClientIDAllocation(err error) error {
@@ -292,7 +317,7 @@ func (t *Transport) failUncertainClientIDAllocation(err error) error {
 }
 
 func (t *Transport) nextTransactionID(service qcom.ServiceType) uint16 {
-	if service == qcom.ServiceControl {
+	if service == ctl.Service {
 		for {
 			txn := uint8(t.ctlTxn.Add(1))
 			if txn != 0 {
@@ -327,6 +352,11 @@ func (t *Transport) Indications(ctx context.Context, service qcom.ServiceType, c
 		t.mu.Unlock()
 		sub.queue.Stop()
 		return nil, errors.New("QMI transport is closed")
+	}
+	if t.revokedLocked(clientAddress{service, clientID}) {
+		t.mu.Unlock()
+		sub.queue.Stop()
+		return nil, qcom.ErrClientIDRevoked
 	}
 	t.nextSub++
 	idn := t.nextSub
@@ -384,19 +414,15 @@ func (t *Transport) addPending(key messageKey, ch chan responseResult) error {
 	if t.closed {
 		return errors.New("QMI transport is closed")
 	}
+	if t.revokedLocked(clientAddress{key.service, key.client}) {
+		return qcom.ErrClientIDRevoked
+	}
 	if _, ok := t.pending[key]; ok {
 		return errors.New("QMI request is already pending")
 	}
 	t.pending[key] = ch
 	t.pendingOwners[key] = t.lease
 	return nil
-}
-
-func (t *Transport) removePending(key messageKey) {
-	t.mu.Lock()
-	delete(t.pending, key)
-	delete(t.pendingOwners, key)
-	t.mu.Unlock()
 }
 
 func (t *Transport) expirePending(key messageKey, ch chan responseResult) bool {
@@ -461,13 +487,14 @@ func (t *Transport) deliverResponse(resp qcom.Response) {
 		txn:     resp.TransactionID,
 		message: resp.MessageID,
 	}
-	if resp.Service == qcom.ServiceControl {
+	if resp.Service == ctl.Service {
 		key.client = 0
 	}
 
 	t.mu.Lock()
 	ch, ok := t.pending[key]
 	if ok {
+		t.updateGuardLocked(resp, t.pendingOwners[key])
 		delete(t.pending, key)
 		delete(t.pendingOwners, key)
 	}
@@ -479,14 +506,19 @@ func (t *Transport) deliverResponse(resp qcom.Response) {
 
 func (t *Transport) deliverIndication(ind qcom.Indication) {
 	t.mu.Lock()
+	stopped := t.revokeLocked(ind)
 	subs := make([]*subscription, 0, len(t.subs))
 	for _, sub := range t.subs {
-		if sub.service == ind.Service && sub.client == ind.ClientID && sub.message == ind.MessageID {
+		// qmi_i.h reserves 0xff for service-wide broadcast indications.
+		if sub.service == ind.Service && (sub.client == ind.ClientID || ind.ClientID == 0xff) && sub.message == ind.MessageID {
 			subs = append(subs, sub)
 		}
 	}
 	t.mu.Unlock()
 
+	for _, sub := range stopped {
+		sub.queue.Stop()
+	}
 	for _, sub := range subs {
 		sub.queue.Enqueue(ind)
 	}
@@ -529,7 +561,7 @@ func marshalRequest(req qcom.Request) ([]byte, error) {
 		return nil, fmt.Errorf("marshal QMI TLVs: %w", err)
 	}
 	maxPayloadLength := qcom.MaxQMUXServiceTLVLength
-	if req.Service == qcom.ServiceControl {
+	if req.Service == ctl.Service {
 		maxPayloadLength = qcom.MaxQMUXControlTLVLength
 	}
 	if len(payload) > maxPayloadLength {
@@ -537,7 +569,7 @@ func marshalRequest(req qcom.Request) ([]byte, error) {
 	}
 
 	sdu := new(bytes.Buffer)
-	if req.Service == qcom.ServiceControl {
+	if req.Service == ctl.Service {
 		if err := binary.Write(sdu, binary.LittleEndian, Header[uint8]{
 			MessageType:   qcom.MessageTypeRequest,
 			TransactionID: uint8(req.TransactionID),
@@ -580,13 +612,13 @@ func validateRequest(req qcom.Request) error {
 	if req.Service > 0xFF {
 		return fmt.Errorf("QMUX service ID 0x%X exceeds 8-bit wire limit", req.Service)
 	}
-	if req.Service == qcom.ServiceControl && req.ClientID != 0 {
+	if req.Service == ctl.Service && req.ClientID != 0 {
 		return fmt.Errorf("QMI control client ID %d is not zero", req.ClientID)
 	}
 	if req.TransactionID == 0 {
 		return errors.New("QMI transaction ID is zero")
 	}
-	if req.Service == qcom.ServiceControl && req.TransactionID > 0xFF {
+	if req.Service == ctl.Service && req.TransactionID > 0xFF {
 		return fmt.Errorf("QMI control transaction ID %d exceeds limit 255", req.TransactionID)
 	}
 	return nil

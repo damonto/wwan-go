@@ -12,6 +12,8 @@ import (
 
 	"github.com/damonto/wwan-go/modem/contract"
 	"github.com/damonto/wwan-go/qcom"
+	"github.com/damonto/wwan-go/qcom/idl/common"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 )
 
 type session struct {
@@ -85,7 +87,7 @@ func (b *Backend) ConnectPort(ctx context.Context, cfg ConnectConfig, port Port)
 	}, nil
 }
 
-func pdnConfig(cfg ConnectConfig, preference qcom.WDSIPPreference, port Port, muxID uint8) qcom.PDNConfig {
+func pdnConfig(cfg ConnectConfig, preference wds.IPFamilyPreference, port Port, muxID uint8) qcom.PDNConfig {
 	result := qcom.PDNConfig{
 		APN:            cfg.APN,
 		Authentication: authenticationMask(cfg.Authentication),
@@ -96,9 +98,9 @@ func pdnConfig(cfg ConnectConfig, preference qcom.WDSIPPreference, port Port, mu
 	}
 	if muxID != 0 {
 		result.MuxDataPort = &qcom.WDSMuxDataPort{
-			Endpoint: &qcom.DataEndpoint{
-				Type:        qcom.DataEndpointEmbedded,
-				InterfaceID: port.QMIEndpoint.InterfaceNumber,
+			Endpoint: &wds.DataEpIDType{
+				EpType:  common.DataEpTypeEmbedded,
+				IfaceID: port.QMIEndpoint.InterfaceNumber,
 			},
 			MuxID: muxID,
 		}
@@ -106,9 +108,9 @@ func pdnConfig(cfg ConnectConfig, preference qcom.WDSIPPreference, port Port, mu
 		result.LegacyMuxDataPort = qcom.WDSSIOPort(port.QMIEndpoint.SIOPort)
 		if port.QMIEndpoint.Type == QMIEndpointBAMDMUX {
 			result.LegacyMuxFallback = &qcom.WDSMuxDataPort{
-				Endpoint: &qcom.DataEndpoint{
-					Type:        qcom.DataEndpointBAMDMUX,
-					InterfaceID: port.QMIEndpoint.InterfaceNumber,
+				Endpoint: &wds.DataEpIDType{
+					EpType:  common.DataEpTypeBamDmux,
+					IfaceID: port.QMIEndpoint.InterfaceNumber,
 				},
 				MuxID: 0,
 			}
@@ -133,15 +135,17 @@ func (s *session) Stats(ctx context.Context) (BearerStats, error) {
 	result := BearerStats{Duration: time.Since(s.started)}
 	var errs []error
 	for i, session := range sessions {
-		stats, err := session.PacketStatistics(ctx, qcom.WDSStatisticsAll)
+		stats, err := qcom.CallPDN(ctx, session, &wds.GetPktStatisticsRequest{
+			StatsMask: wds.MaskStatsTxBytesOK | wds.MaskStatsRxBytesOK | wds.MaskStatsTxPacketsOK | wds.MaskStatsRxPacketsOK,
+		})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("reading bearer session %d statistics: %w", i, err))
 			continue
 		}
-		result.RXBytes += stats.RxBytes
-		result.TXBytes += stats.TxBytes
-		result.RXPackets += uint64(stats.RxPackets)
-		result.TXPackets += uint64(stats.TxPackets)
+		result.RXBytes += valueOrZero(stats.RxOKBytesCount)
+		result.TXBytes += valueOrZero(stats.TxOKBytesCount)
+		result.RXPackets += uint64(valueOrZero(stats.RxOKCount))
+		result.TXPackets += uint64(valueOrZero(stats.TxOKCount))
 	}
 	return result, errors.Join(errs...)
 }
@@ -204,7 +208,7 @@ func (s *session) Watch(ctx context.Context) (<-chan Result[BearerEvent], error)
 				s.mu.Unlock()
 				return
 			}
-			s.connected[update.index] = update.value.Status.ConnectionStatus == qcom.WDSConnectionStatusConnected
+			s.connected[update.index] = update.value.Status.ConnectionStatus == wds.ConnectionStatusConnected
 			s.infoValue.Connected = slices.Contains(s.connected, true)
 			s.infoValue.Network = mergeNetworkConfigs(s.infoValue.Network.Interface, infos)
 			s.mu.Unlock()
@@ -266,7 +270,7 @@ func networkConfig(interfaceName string, info qcom.PDNInfo) NetworkConfig {
 	if addr, ok := netip.AddrFromSlice(info.LocalIPv4); ok && addr.Unmap().Is4() {
 		addr = addr.Unmap()
 		prefix := 32
-		if mask := net.IP(info.IPv4SubnetMask).To4(); mask != nil {
+		if mask := info.IPv4SubnetMask.To4(); mask != nil {
 			if ones, bits := net.IPMask(mask).Size(); bits == 32 {
 				prefix = ones
 			}
@@ -312,15 +316,15 @@ func appendUnique[T comparable](values []T, candidates ...T) []T {
 	return values
 }
 
-func ipPreferences(family IPFamily) []qcom.WDSIPPreference {
+func ipPreferences(family IPFamily) []wds.IPFamilyPreference {
 	switch family {
 	case IPFamilyIPv4:
-		return []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4}
+		return []wds.IPFamilyPreference{wds.IPFamilyPrefIPv4}
 	case IPFamilyIPv6:
-		return []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv6}
+		return []wds.IPFamilyPreference{wds.IPFamilyPrefIPv6}
 	case IPFamilyIPv4v6:
-		return []qcom.WDSIPPreference{qcom.WDSIPPreferenceIPv4, qcom.WDSIPPreferenceIPv6}
+		return []wds.IPFamilyPreference{wds.IPFamilyPrefIPv4, wds.IPFamilyPrefIPv6}
 	default:
-		return []qcom.WDSIPPreference{qcom.WDSIPPreferenceDefault}
+		return []wds.IPFamilyPreference{qcom.WDSIPPreferenceDefault}
 	}
 }
