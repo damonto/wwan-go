@@ -326,6 +326,17 @@ func main() {
 }
 ```
 
+## MBIM services
+
+`Client.DeviceServices` lists the service UUIDs and CIDs advertised by the modem.
+`Client.DeviceCaps` uses the extended capabilities layout when the device advertises
+Basic Connect Extensions CID 6, including on MBIMEx 1.0 devices.
+
+For devices advertising `mbim.CIDMSNetworkDenylist`, `Client.NetworkDenylist`
+reads the SIM and network provider lists and their current state.
+`Client.SetNetworkDenylist` replaces both persistent lists. An empty slice clears
+both. Use `Client.WatchNetworkDenylistResults` to decode state change indications.
+
 ## MBIM UICC Low-Level Access
 
 MBIM exposes UICC primitives directly from `mbim`.

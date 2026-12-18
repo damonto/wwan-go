@@ -1,9 +1,12 @@
 package mbim
 
 import (
+	"context"
 	"encoding/binary"
+	"net"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestDeviceCapsV2Request(t *testing.T) {
@@ -88,6 +91,12 @@ func TestDeviceCapsInfoUnmarshalBinaryVersions(t *testing.T) {
 			},
 		},
 		{name: "MBIMEx 2 truncated", version: mbimExVersion20, data: make([]byte, 67), wantErr: true},
+		{
+			name:    "MBIMEx 3 trailing unnamed IE",
+			version: mbimExVersion30,
+			data:    append(slices.Clone(v3), mbimTLV(TLVTypePCO, nil)...),
+			wantErr: true,
+		},
 		{name: "MBIMEx 3 truncated", version: mbimExVersion30, data: make([]byte, 47), wantErr: true},
 		{
 			name:    "MBIMEx 2 string points into header",
@@ -215,4 +224,72 @@ func mutateBytes(data []byte, mutate func([]byte)) []byte {
 	result := slices.Clone(data)
 	mutate(result)
 	return result
+}
+
+func TestDeviceCapsUsesAdvertisedCID(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		advertise, negotiate bool
+	}{
+		{"extended capabilities before version negotiation", true, false},
+		{"basic capabilities on a versioned device", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, server := net.Pipe()
+			defer conn.Close()
+			defer server.Close()
+			done := make(chan error, 1)
+			go func() {
+				defer server.Close()
+				var cids []uint32
+				if tc.advertise {
+					cids = append(cids, CIDMSDeviceCapsV2)
+				}
+				tid := uint32(1)
+				exchange := func(service [16]byte, cid uint32, query, reply []byte) error {
+					if err := expectMBIMCommandWithService(server, tid, service, cid, CommandTypeQuery, query); err != nil {
+						return err
+					}
+					_, err := server.Write(mbimCommandDone(tid, service, cid, reply))
+					tid++
+					return err
+				}
+				if tc.negotiate {
+					cids = append(cids, CIDVersion)
+				}
+				services := deviceServicesPayload(DeviceService{ServiceID: ServiceMSBasicConnectExtensions, CIDs: cids})
+				if err := exchange(ServiceBasicConnect, CIDDeviceServices, nil, services); err != nil {
+					done <- err
+					return
+				}
+				if tc.negotiate {
+					if err := exchange(ServiceMSBasicConnectExtensions, CIDVersion, []byte{0, 1, 0, 4}, []byte{0, 1, 0, 2}); err != nil {
+						done <- err
+						return
+					}
+				}
+				if tc.advertise {
+					done <- exchange(ServiceMSBasicConnectExtensions, CIDMSDeviceCapsV2, nil, deviceCapsPayloadV2ForTest(4, "", "device", "", ""))
+				} else {
+					done <- exchange(ServiceBasicConnect, CIDDeviceCaps, nil, deviceCapsPayload(4))
+				}
+			}()
+			client := &Client{conn: conn}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			if err := client.negotiateVersion(ctx); err != nil {
+				t.Fatal(err)
+			}
+			info, err := client.DeviceCaps(ctx)
+			if err != nil || info.MaxSessions != 4 {
+				t.Fatalf("DeviceCaps = %+v, %v", info, err)
+			}
+			if tc.advertise && (info.MBIMExVersion != mbimExVersion10 || info.ExecutorIndex != 3 || info.DeviceID != "device") {
+				t.Fatalf("extended capabilities = %+v", info)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }

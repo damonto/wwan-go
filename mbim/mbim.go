@@ -17,6 +17,7 @@ type Client struct {
 	conn               Conn
 	slot               uint32
 	mbimExVersion      uint16
+	hasDeviceCapsV2    bool
 	proxy              bool
 	maxControlTransfer int
 	envelopeSupport    *STKEnvelopeInfo

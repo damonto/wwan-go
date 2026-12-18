@@ -112,6 +112,7 @@ func (p *directClientPool) lease(key string, owner *Client, slot int) *Client {
 		conn:               owner.conn,
 		slot:               uint32(slot - 1),
 		mbimExVersion:      owner.mbimExVersion,
+		hasDeviceCapsV2:    owner.hasDeviceCapsV2,
 		maxControlTransfer: owner.maxControlTransfer,
 		clientState:        owner.clientState,
 		lease:              new(clientLease),

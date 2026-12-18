@@ -1148,7 +1148,7 @@ func TestClientOpenIMSPDN(t *testing.T) {
 				}
 			}()
 
-			mbimClient := &Client{conn: client, mbimExVersion: tt.mbimExVersion}
+			mbimClient := &Client{conn: client, mbimExVersion: tt.mbimExVersion, hasDeviceCapsV2: true}
 			session, err := mbimClient.OpenIMSPDN(ctx, IMSPDNConfig{})
 			if tt.cancelActivate {
 				if session != nil || !errors.Is(err, context.Canceled) {

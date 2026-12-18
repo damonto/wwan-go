@@ -93,7 +93,7 @@ type DeviceCapsV2Request struct {
 
 func (r *DeviceCapsV2Request) Request() *Request {
 	r.Response = &DeviceCapsInfo{MBIMExVersion: r.MBIMExVersion}
-	return &Request{
+	request := &Request{
 		MessageType:   MessageTypeCommand,
 		TransactionID: r.TransactionID,
 		Timeout:       mbimCIDResponseTimeout,
@@ -105,6 +105,18 @@ func (r *DeviceCapsV2Request) Request() *Request {
 		),
 		Response: r.Response,
 	}
+	if r.MBIMExVersion < mbimExVersion20 {
+		request.Response = (*legacyExtendedDeviceCaps)(r.Response)
+	}
+	return request
+}
+
+// MBIMEx 4.0 section 2.3 retains the pre-5G extended layout, including
+// ExecutorIndex, on devices implementing the extension before MBIMEx 2.0.
+type legacyExtendedDeviceCaps DeviceCapsInfo
+
+func (r *legacyExtendedDeviceCaps) UnmarshalBinary(data []byte) error {
+	return (*DeviceCapsInfo)(r).unmarshalV2(data, r.MBIMExVersion)
 }
 
 // DeviceCapsInfo contains the IP-session capacity needed before MBIM_CID_CONNECT.
@@ -250,12 +262,10 @@ func (r *DeviceCapsInfo) unmarshalV3(data []byte, version uint16) error {
 		values = append(values, tlv)
 		rest = rest[consumed:]
 	}
-	if len(rest) > 0 {
-		var optional TLVs
-		if err := optional.UnmarshalBinary(rest); err != nil {
-			return fmt.Errorf("parsing MBIMEx device capabilities optional TLVs: %w", err)
-		}
-		values = append(values, optional...)
+	// MBIMEx 4.0 sections 3.3.4 and 7.1.3: this payload defines six named
+	// fields and does not permit trailing unnamed IEs.
+	if len(rest) != 0 {
+		return errors.New("parsing MBIMEx device capabilities: trailing data after hardware information")
 	}
 
 	wantTypes := [...]TLVType{
@@ -392,7 +402,7 @@ func decodeUint16Table(data []byte) ([]uint16, error) {
 
 // DeviceCaps reads the modem's IP-session capacity.
 func (c *Client) DeviceCaps(ctx context.Context) (DeviceCapsInfo, error) {
-	if c.mbimExVersion >= mbimExVersion20 {
+	if c.hasDeviceCapsV2 {
 		request := DeviceCapsV2Request{
 			TransactionID: c.nextTransactionID(),
 			MBIMExVersion: c.mbimExVersion,

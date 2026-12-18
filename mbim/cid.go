@@ -68,6 +68,7 @@ const (
 	CIDDeviceSlotMappings        = 0x00000007
 	CIDVersion                   = 0x0000000F
 	CIDMSProvisionedContexts     = 0x00000001
+	CIDMSNetworkDenylist         = 0x00000002
 	CIDMSLTEAttachConfiguration  = 0x00000003
 	CIDMSLTEAttachInfo           = 0x00000004
 	CIDMSSystemCapabilities      = 0x00000005

@@ -302,6 +302,20 @@ func (r *Request) unmarshalStatusResponse(err error, data []byte) (bool, error) 
 	if !r.statusCarriesResponse(status, data) {
 		return false, nil
 	}
+	// MBIM 1.0 tables 10-145 and 10-148 define only AUTS on sync failure.
+	if status == StatusAuthSyncFailure {
+		if len(data) != 66 {
+			return true, fmt.Errorf("AKA synchronization response length %d, want 66", len(data))
+		}
+		switch response := r.Response.(type) {
+		case *AuthAKAResponse:
+			*response = AuthAKAResponse{AUTS: slices.Clone(data[52:66])}
+			return true, nil
+		case *AuthAKAPResponse:
+			*response = AuthAKAPResponse{AUTS: slices.Clone(data[52:66])}
+			return true, nil
+		}
+	}
 	if response, ok := r.Response.(*PacketServiceInfo); ok {
 		response.expectedState = PacketServiceStateUnknown
 	}
@@ -312,14 +326,17 @@ func (r *Request) unmarshalStatusResponse(err error, data []byte) (bool, error) 
 }
 
 func (r *Request) statusCarriesResponse(status Status, data []byte) bool {
-	if status == StatusAuthSyncFailure || status == StatusMatchingPDUSessionFound {
-		return true
-	}
-	if len(data) == 0 {
+	command, ok := r.Command.(*Command)
+	if !ok {
 		return false
 	}
-	command, ok := r.Command.(*Command)
-	if !ok || command.ServiceID != ServiceBasicConnect {
+	if status == StatusAuthSyncFailure {
+		return command.ServiceID == ServiceAuth && (command.CommandID == CIDAuthAKA || command.CommandID == CIDAuthAKAP)
+	}
+	if status == StatusMatchingPDUSessionFound {
+		return command.ServiceID == ServiceBasicConnect && command.CommandID == CIDConnect
+	}
+	if len(data) == 0 || command.ServiceID != ServiceBasicConnect {
 		return false
 	}
 	switch command.CommandID {

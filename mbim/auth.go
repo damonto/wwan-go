@@ -190,7 +190,7 @@ func (r *AuthAKAResponse) UnmarshalBinary(data []byte) error {
 	if len(data) != 66 {
 		return fmt.Errorf("parsing MBIM auth AKA: payload length is %d, want 66", len(data))
 	}
-	resLength := int(binary.LittleEndian.Uint32(data[16:20]))
+	resLength := binary.LittleEndian.Uint32(data[16:20])
 	if resLength > 16 {
 		return fmt.Errorf("parsing MBIM auth AKA: RES length %d exceeds 16", resLength)
 	}

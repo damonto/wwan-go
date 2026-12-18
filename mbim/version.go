@@ -33,6 +33,7 @@ func (c *Client) negotiateVersion(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("negotiating MBIM version: %w", err)
 	}
+	c.hasDeviceCapsV2 = services.SupportsCID(ServiceMSBasicConnectExtensions, CIDMSDeviceCapsV2)
 	if !services.SupportsCID(ServiceMSBasicConnectExtensions, CIDVersion) {
 		return nil
 	}
