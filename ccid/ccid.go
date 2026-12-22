@@ -78,7 +78,7 @@ func Open(ctx context.Context, readerName string) (*Reader, error) {
 		releasePCSCContext(pcscCtx)
 		return nil, fmt.Errorf("opening reader: %w", err)
 	}
-	card, _, err := pcscCtx.Connect(readerName, goscard.SCardShareShared, goscard.SCardProtocolAny)
+	card, _, err := pcscCtx.Connect(readerName, goscard.SCardShareShared, goscard.SCardProtocolT0)
 	if err != nil {
 		releasePCSCContext(pcscCtx)
 		return nil, fmt.Errorf("connecting to %s: %w", readerName, err)
