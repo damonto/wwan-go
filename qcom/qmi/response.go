@@ -150,6 +150,9 @@ func readFrame(r io.Reader) ([]byte, int64, error) {
 	copy(frame, header)
 	n, err = io.ReadFull(r, frame[len(header):])
 	read += int64(n)
+	if err == io.EOF {
+		err = io.ErrUnexpectedEOF
+	}
 	if err != nil {
 		return nil, read, err
 	}

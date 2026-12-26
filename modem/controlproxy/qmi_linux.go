@@ -116,7 +116,7 @@ func serveQMI(conn net.Conn, lookup func(string) (backend, error)) error {
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	open, err := readQMIFrame(conn)
 	if err != nil {
-		return err
+		return clientReadError(err)
 	}
 	path, err := open.openPath()
 	if err != nil {
@@ -158,7 +158,7 @@ func serveQMI(conn net.Conn, lookup func(string) (backend, error)) error {
 	for {
 		f, err := readQMIFrame(conn)
 		if err != nil {
-			return err
+			return clientReadError(err)
 		}
 		if !f.isRequest() || (f.control() && f.message() == ctl.MessageInternalProxyOpen) {
 			return errors.New("unexpected QMI proxy request")

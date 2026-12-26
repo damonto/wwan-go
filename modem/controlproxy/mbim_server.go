@@ -32,7 +32,7 @@ func serveMBIM(conn net.Conn, lookup func(string) (backend, error)) error {
 	parts := make(mbimFragments)
 	cfg, err := readMBIMMessage(conn, parts)
 	if err != nil {
-		return err
+		return clientReadError(err)
 	}
 	config, err := cfg.proxyConfiguration()
 	if err != nil {
@@ -83,7 +83,7 @@ func serveMBIM(conn net.Conn, lookup func(string) (backend, error)) error {
 	for {
 		f, err := readMBIMMessage(conn, parts)
 		if err != nil {
-			return err
+			return clientReadError(err)
 		}
 		if err := d.process(p, config.DevicePath, f); err != nil {
 			return err

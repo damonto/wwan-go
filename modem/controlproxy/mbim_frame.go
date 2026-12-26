@@ -29,6 +29,9 @@ func (f mbimFrame) commandData() []byte { return f[48 : 48+little.Uint32(f[44:])
 func readMBIMMessage(r io.Reader, parts mbimFragments) (mbimFrame, error) {
 	for {
 		f, err := readMBIMFrame(r)
+		if err == io.EOF && len(parts) != 0 {
+			return nil, io.ErrUnexpectedEOF
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -51,6 +54,9 @@ func readMBIMFrame(r io.Reader) (mbimFrame, error) {
 	f := make(mbimFrame, n)
 	copy(f, header[:])
 	_, err := io.ReadFull(r, f[12:])
+	if err == io.EOF {
+		err = io.ErrUnexpectedEOF
+	}
 	return f, err
 }
 

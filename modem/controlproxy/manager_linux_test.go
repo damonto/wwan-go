@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/damonto/wwan-go/mbim"
 	"github.com/damonto/wwan-go/modem/contract"
 	"golang.org/x/sys/unix"
 )
@@ -159,5 +160,36 @@ func TestReplacementKeepsProtocolListener(t *testing.T) {
 	}
 	if _, err := m.lookup(port.Type, "/dev/null"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("old device still registered: %v", err)
+	}
+}
+
+func TestClientDisconnect(t *testing.T) {
+	header := mbimHeader(mbim.MessageTypeCommand, 1, 21)
+	little.PutUint32(header[12:], 2)
+	for _, tt := range []struct {
+		name  string
+		serve func(net.Conn, func(string) (backend, error)) error
+		input []byte
+		want  error
+	}{
+		{"QMI close", serveQMI, nil, nil},
+		{"QMI truncated body", serveQMI, []byte{1, 11, 0}, io.ErrUnexpectedEOF},
+		{"MBIM close", serveMBIM, nil, nil},
+		{"MBIM truncated body", serveMBIM, header[:12], io.ErrUnexpectedEOF},
+		{"MBIM missing fragment", serveMBIM, header, io.ErrUnexpectedEOF},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client, server := net.Pipe()
+			defer server.Close()
+			go func() {
+				defer client.Close()
+				if len(tt.input) != 0 {
+					_, _ = client.Write(tt.input)
+				}
+			}()
+			if err := tt.serve(server, nil); !errors.Is(err, tt.want) {
+				t.Fatalf("serve() error = %v, want %v", err, tt.want)
+			}
+		})
 	}
 }

@@ -207,8 +207,16 @@ func (m *Manager) serve(kind contract.PortType, c *net.UnixConn) {
 		err = serveMBIM(c, lookup)
 	}
 	if err != nil {
-		slog.Debug("modem proxy client disconnected", "error", err)
+		slog.Debug("modem proxy client disconnected", "socket", c.LocalAddr(), "error", err)
 	}
+}
+
+// A client may close between requests, and shutdown closes its socket locally.
+func clientReadError(err error) error {
+	if err == io.EOF || errors.Is(err, net.ErrClosed) {
+		return nil
+	}
+	return err
 }
 
 func allowedPeer(c *net.UnixConn) bool {
