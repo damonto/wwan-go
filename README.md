@@ -82,6 +82,16 @@ Proxy mode connects to the existing daemon socket protocol (`qmi-proxy` or `mbim
 
 Direct mode opens the device node and performs framing in Go.
 
+On Linux, an application can host the standard proxy sockets with
+`modem/controlproxy.Manager`. Keep one manager for the lifetime of the
+application. Call `Prepare(ctx, port)` for each discovered QMI or MBIM
+control port before opening clients in proxy mode. If the socket already has
+an owner, clients use that proxy. Otherwise the manager listens and opens
+registered devices on demand, accepting clients running as root or its own
+effective user. Call `Refresh` during discovery reconciliation to take over
+if an external proxy exits, `Remove` on unplug (or `RemoveAbsent` with a
+complete snapshot), and `Close` at shutdown.
+
 QRTR is a Linux QRTR socket transport:
 
 ```go
