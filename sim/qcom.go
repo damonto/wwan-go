@@ -327,7 +327,7 @@ func (r *QCOM) files(file simcard.FileRef) ([]qc.File, error) {
 		return []qc.File{{Session: uim.SessionTypePrimaryGW, Path: path}}, nil
 	}
 	if hasPrefix(file.AID, qcomISIMAIDPrefix) {
-		cardSession, err := qcomCardSession(r.client.Slot())
+		cardSession, err := qc.CardSessionForSlot(r.client.Slot())
 		if err != nil {
 			return nil, err
 		}
@@ -372,7 +372,7 @@ func (r *QCOM) authRequests(req simcard.AuthenticateRequest) ([]uim.Authenticate
 	if !isim {
 		return []uim.AuthenticateRequest{makeRequest(uim.SessionTypePrimaryGW)}, nil
 	}
-	card, err := qcomCardSession(r.client.Slot())
+	card, err := qc.CardSessionForSlot(r.client.Slot())
 	if err != nil {
 		return nil, err
 	}
@@ -391,23 +391,6 @@ func qcomFilePath(file simcard.FileRef) []byte {
 		return slices.Clone(file.Path)
 	}
 	return joinBytes(masterFile, file.Path)
-}
-
-func qcomCardSession(slot uint8) (uim.SessionType, error) {
-	switch slot {
-	case 1:
-		return uim.SessionTypeCardOnSlot1, nil
-	case 2:
-		return uim.SessionTypeCardOnSlot2, nil
-	case 3:
-		return uim.SessionTypeCardOnSlot3, nil
-	case 4:
-		return uim.SessionTypeCardOnSlot4, nil
-	case 5:
-		return uim.SessionTypeCardOnSlot5, nil
-	default:
-		return 0, fmt.Errorf("mapping card session: slot %d is out of range", slot)
-	}
 }
 
 func qcomNonProvisioningSession(slot uint8) (uim.SessionType, error) {

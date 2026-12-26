@@ -45,6 +45,20 @@ func (e *TransportError) Error() string { return e.Err.Error() }
 
 func (e *TransportError) Unwrap() error { return e.Err }
 
+// ResponseTimeoutError identifies a complete QMUX request that received no reply
+// before its deadline. Its outcome is unknown.
+type ResponseTimeoutError struct {
+	Service  qcom.ServiceType
+	ClientID uint8
+	Message  qcom.MessageID
+}
+
+func (e *ResponseTimeoutError) Error() string {
+	return fmt.Sprintf("waiting for QMI service %#x client %d message %#x: %v", e.Service, e.ClientID, e.Message, context.DeadlineExceeded)
+}
+
+func (e *ResponseTimeoutError) Unwrap() error { return context.DeadlineExceeded }
+
 func (r Request) MarshalBinary() ([]byte, error) {
 	return marshalRequest(r.Request)
 }
@@ -300,6 +314,9 @@ func (t *Transport) Dispatch(ctx context.Context, req qcom.Request) (func() (qco
 					return
 				}
 				responseErr = waitCtx.Err()
+				if errors.Is(responseErr, context.DeadlineExceeded) {
+					responseErr = &ResponseTimeoutError{Service: req.Service, ClientID: req.ClientID, Message: req.MessageID}
+				}
 			}
 		})
 		return response, responseErr

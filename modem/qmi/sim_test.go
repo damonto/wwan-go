@@ -298,6 +298,22 @@ func (*simATRTransport) ClientID(context.Context, qcom.ServiceType) (uint8, erro
 
 func (*simATRTransport) Close() error { return nil }
 
+func TestSIMInfoDuringInitializationUsesCardStatusOnly(t *testing.T) {
+	transport := &simATRTransport{appState: uim.AppStateDetected}
+	client, err := qcom.NewClient(transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := New(client, "/dev/test")
+	info, err := backend.SIMInfo(t.Context())
+	if err != nil || info.State != SIMStateUnknown {
+		t.Fatalf("initial SIMInfo = %+v, %v", info, err)
+	}
+	if len(transport.requests) != 1 || transport.requests[0].MessageID != uim.MessageGetCardStatus {
+		t.Fatalf("unexpected requests during initialization: %+v", transport.requests)
+	}
+}
+
 func TestSIMInfoReadsIndependentATR(t *testing.T) {
 	errATR := errors.New("ATR unavailable")
 	tests := []struct {
@@ -332,7 +348,7 @@ func TestSIMInfoReadsIndependentATR(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &simATRTransport{appState: tt.appState, atr: tt.atr, atrErr: tt.atrErr}
-			client, err := qcom.NewClient(transport)
+			client, err := qcom.NewClient(transport, qcom.WithSlot(2))
 			if err != nil {
 				t.Fatalf("NewClient() error = %v", err)
 			}
@@ -352,6 +368,10 @@ func TestSIMInfoReadsIndependentATR(t *testing.T) {
 			for _, req := range transport.requests {
 				if req.Service == uim.Service && req.MessageID == uim.MessageGetATR {
 					atrCalls++
+					slot, _ := tlv.Value(req.TLVs, 0x01)
+					if !bytes.Equal(slot, []byte{1}) {
+						t.Fatalf("GetATR slot = %x, want logical slot 1", slot)
+					}
 				}
 			}
 			if atrCalls != 1 {
@@ -433,6 +453,72 @@ func TestSIMInfoFromCardStatus(t *testing.T) {
 	}
 }
 
+func TestSIMICCIDReadsCardSlotWithoutPrimaryProvisioning(t *testing.T) {
+	const iccid = "8986000000000000000"
+	transport := &simIdentityTransport{t: t, data: []byte{0x98, 0x68, 0, 0, 0, 0, 0, 0, 0, 0xf0}}
+	client, err := qcom.NewClient(transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := New(client, "/dev/test")
+	status := qcom.CardStatus{IndexGWPrimary: 0xffff, Cards: []qcom.Card{{
+		State:        uim.CardStatePresent,
+		Applications: []qcom.CardApplication{{Type: uim.AppTypeUSIM, State: uim.AppStatePIN1OrUpinReq}},
+	}}}
+	if got := backend.simInfoFromCardStatus(t.Context(), status); got.ICCID != iccid {
+		t.Fatalf("unprovisioned ICCID = %q, want %q", got.ICCID, iccid)
+	}
+	// Provisioning indexes refer to logical slots, independently of the
+	// physical slot used to open the client.
+	status.Cards = append([]qcom.Card{{}, {}}, status.Cards...)
+	status.IndexGWPrimary = 0x0200
+	if got := backend.simInfoFromCardStatus(t.Context(), status); got.ICCID != iccid {
+		t.Fatalf("slot 3 ICCID = %q, want %q", got.ICCID, iccid)
+	}
+	if len(transport.requests) != 2 {
+		t.Fatalf("read count = %d, want 2", len(transport.requests))
+	}
+	for i, want := range []byte{0x06, 0x13} {
+		got, _ := tlv.Value(transport.requests[i].TLVs, 0x01)
+		if !bytes.Equal(got, []byte{want, 0}) {
+			t.Fatalf("read %d session TLV = %x, want %02x00", i, got, want)
+		}
+	}
+}
+
+func TestInvalidCardStatus(t *testing.T) {
+	invalid := false
+	for _, index := range []uint16{0, 0xffff} {
+		for _, state := range []uim.CardState{uim.CardStateAbsent, uim.CardStatePresent, uim.CardStateError} {
+			status := qcom.CardStatus{IndexGWPrimary: index, Cards: []qcom.Card{{
+				State: state, StatusValid: &invalid,
+				Applications: []qcom.CardApplication{{Type: uim.AppTypeUSIM, State: uim.AppStateReady}},
+			}}}
+			info := basicSIMInfo(status, 1)
+			if info.State != SIMStateUnknown || info.PINStatus.Supported || canQueryCard(status, 1) {
+				t.Fatalf("invalid status index=%04x state=%v: %+v", index, state, info)
+			}
+		}
+	}
+}
+
+func TestCanQueryPrimaryApplication(t *testing.T) {
+	status := qcom.CardStatus{IndexGWPrimary: 1, Cards: []qcom.Card{{
+		State: uim.CardStatePresent,
+		Applications: []qcom.CardApplication{
+			{Type: uim.AppTypeSIM, State: uim.AppStateDetected},
+			{Type: uim.AppTypeUSIM, State: uim.AppStateReady},
+		},
+	}}}
+	if !canQueryCard(status, 1) {
+		t.Fatal("ready primary USIM is queryable")
+	}
+	status.IndexGWPrimary = 0
+	if canQueryCard(status, 1) {
+		t.Fatal("detected primary SIM is still initializing")
+	}
+}
+
 func TestSIMSlotsFromStatus(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -453,6 +539,22 @@ func TestSIMSlotsFromStatus(t *testing.T) {
 				State:  SIMStateReady,
 				ATR:    []byte{0x3B, 0x80, 0x81, 0x2F, 0x82, 0xAC},
 			}},
+		},
+		{
+			name: "inactive eUICC EID",
+			status: qcom.SlotStatus{Slots: []qcom.Slot{{
+				PhysicalCardStatus: uim.PhysicalCardStatePresent, IsEUICC: true, IsEUICCKnown: true,
+				EID: bytes.Repeat([]byte{0x89}, 16),
+			}}},
+			want: []SIMSlot{{Index: 1, State: SIMStateReady, EID: "89898989898989898989898989898989"}},
+		},
+		{
+			name: "irrelevant EID on ordinary UICC",
+			status: qcom.SlotStatus{Slots: []qcom.Slot{{
+				PhysicalCardStatus: uim.PhysicalCardStatePresent, IsEUICCKnown: true,
+				EID: bytes.Repeat([]byte{0x89}, 16),
+			}}},
+			want: []SIMSlot{{Index: 1, State: SIMStateReady}},
 		},
 		{
 			name:   "empty status",

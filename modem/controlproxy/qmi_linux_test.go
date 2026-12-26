@@ -9,6 +9,8 @@ import (
 
 	"github.com/damonto/wwan-go/qcom"
 	"github.com/damonto/wwan-go/qcom/idl/ctl"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
+	"github.com/damonto/wwan-go/qcom/idl/uimremote"
 	"github.com/damonto/wwan-go/qcom/qmi"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
@@ -102,6 +104,14 @@ func TestQMIConcurrentClients(t *testing.T) {
 	}
 	allocate(second, 2, b)
 	allocate(first, 1, a)
+	syncInd := qmiTestRequest(t, 0, 0, 1, ctl.MessageSync)
+	syncInd[3], syncInd[6] = 0x80, 2
+	qmiTestWrite(t, modem, syncInd)
+	for _, peer := range []net.Conn{a, b} {
+		if f := qmiTestRead(t, peer); !f.isIndication() || f.message() != ctl.MessageSync {
+			t.Fatal("missing CTL SYNC")
+		}
+	}
 	// A service broadcast is delivered once to each subscribed client.
 	ind := qmiTestRequest(t, 2, 1, 1, 0xffab)
 	ind[3], ind[5], ind[6] = 0x80, 0xff, 4
@@ -152,6 +162,45 @@ func TestQMIDisownedCID(t *testing.T) {
 	}
 	if peer := routes.response(resumed.result(qcom.QMIErrorNone)); peer != current {
 		t.Fatal("resumed CID lost response")
+	}
+}
+
+func TestQMIReopenedUIMTransaction(t *testing.T) {
+	for _, service := range []byte{uim.Service, uimremote.Service} {
+		routes := newQMIRoutes()
+		former, current := new(qmiPeer), new(qmiPeer)
+		request := func(peer *qmiPeer, id uint16, want qcom.QMIError) qmiFrame {
+			t.Helper()
+			frame := qmiTestRequest(t, service, 1, id, 0x22)
+			if got := routes.request(peer, frame); got != want {
+				t.Fatalf("service %d transaction %d: got %v, want %v", service, id, got, want)
+			}
+			return frame
+		}
+		stale := request(former, 1, qcom.QMIErrorNone)
+		routes.forget(former)
+		reopened := request(current, 1, qcom.QMIErrorNone)
+		if reopened.transaction() == 1 {
+			t.Fatal("new request reused an outstanding wire transaction ID")
+		}
+		concurrentID := reopened.transaction()
+		concurrent := request(current, concurrentID, qcom.QMIErrorNone)
+		if peer := routes.response(stale.result(qcom.QMIErrorNone)); peer != nil {
+			t.Fatal("delivered stale response to new client")
+		}
+		request(current, 1, qcom.QMIErrorInvalidTransactionID)
+		for _, item := range []struct {
+			frame qmiFrame
+			id    uint16
+		}{{concurrent, concurrentID}, {reopened, 1}} {
+			resp := item.frame.result(qcom.QMIErrorNone)
+			if peer := routes.response(resp); peer != current || resp.transaction() != item.id {
+				t.Fatalf("misrouted response for transaction %d", item.id)
+			}
+		}
+		if frame := request(current, 1, qcom.QMIErrorNone); frame.transaction() != 1 {
+			t.Fatal("failed to reclaim completed transaction")
+		}
 	}
 }
 

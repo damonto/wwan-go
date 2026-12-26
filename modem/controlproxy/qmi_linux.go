@@ -17,6 +17,8 @@ type qmiPeer struct {
 	out  chan qmiFrame
 	stop chan struct{}
 	done chan struct{}
+	// Client-side transaction IDs currently using a different ID on the wire.
+	remapped map[qmiTransaction]bool
 }
 
 type qmiDevice struct {
@@ -76,6 +78,11 @@ func (d *qmiDevice) read() {
 		switch {
 		case f.isResponse():
 			if peer := d.routes.response(f); peer != nil {
+				peer.enqueue(f)
+			}
+		case f.isIndication() && f.control() && f.message() == ctl.MessageSync:
+			// QMUX distributes CTL SYNC to every attached client.
+			for peer := range d.peers {
 				peer.enqueue(f)
 			}
 		case f.isIndication():

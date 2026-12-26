@@ -19,6 +19,11 @@ const (
 	clientIDRequestTimeout = 10 * time.Second
 )
 
+// A QMUX proxy can retain an unanswered service request after its peer closes.
+// Reconnecting clients may receive the same CID. Advance the wire transaction
+// sequence across those clients so a new request cannot immediately reuse it.
+var proxyServiceTransactions [256]atomic.Uint32
+
 // Client owns a QMI transport and every QMUX client ID allocated through it.
 // Closing Client invalidates any stateful session created from it.
 type Client struct {
@@ -295,6 +300,14 @@ func (c *Client) nextTransactionID(service ServiceType) uint16 {
 			c.ctlTxn++
 		}
 		return uint16(c.ctlTxn)
+	}
+
+	if proxy, ok := c.transport.(interface{ UsesProxy() bool }); ok && proxy.UsesProxy() && service < 256 {
+		for {
+			if id := uint16(proxyServiceTransactions[service].Add(1)); id != 0 {
+				return id
+			}
+		}
 	}
 
 	c.txn++

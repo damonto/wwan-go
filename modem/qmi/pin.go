@@ -16,7 +16,7 @@ func primarySIMApplication(status qcom.CardStatus) (qcom.Card, qcom.CardApplicat
 		return qcom.Card{}, qcom.CardApplication{}, false
 	}
 	card := status.Cards[cardIndex]
-	if card.State != uim.CardStatePresent || appIndex >= len(card.Applications) {
+	if !cardStatusValid(card) || card.State != uim.CardStatePresent || appIndex >= len(card.Applications) {
 		return card, qcom.CardApplication{}, false
 	}
 	app := card.Applications[appIndex]

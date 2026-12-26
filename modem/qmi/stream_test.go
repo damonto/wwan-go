@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
@@ -738,4 +739,53 @@ func TestWatchNetworkQueuesEarlyIndication(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("WatchNetwork did not stop after cancellation")
 	}
+}
+
+type initializingSIMTransport struct {
+	simInfoTestTransport
+	statusQueries int
+}
+
+func (tr *initializingSIMTransport) Do(ctx context.Context, req qcom.Request) (qcom.Response, error) {
+	if req.Service == uim.Service && req.MessageID == uim.MessageGetCardStatus {
+		tr.statusQueries++
+		if tr.statusQueries == 3 {
+			tr.appState = uim.AppStateReady
+		}
+	}
+	return tr.simInfoTestTransport.Do(ctx, req)
+}
+
+func TestWatchSIMResyncsPartialIdentityWithoutIndications(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const iccid = "8986000000000000000"
+		transport := &initializingSIMTransport{simInfoTestTransport: simInfoTestTransport{
+			appState:          uim.AppStateDetected,
+			rawICCID:          []byte{0x98, 0x68, 0, 0, 0, 0, 0, 0, 0, 0xf0},
+			transparentReadOK: true,
+		}}
+		client, err := qcom.NewClient(transport)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		backend := New(client, "/dev/test")
+		backend.metadataKey = iccid
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		stream, err := backend.WatchSIM(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			r := receiveSIMInfo(ctx, t, stream)
+			if r.Err != nil || r.Value.State != SIMStateUnknown || r.Value.ICCID != "" {
+				t.Fatalf("initializing SIM: %+v", r)
+			}
+		}
+		r := receiveSIMInfo(ctx, t, stream)
+		if r.Err != nil || r.Value.State != SIMStateReady || r.Value.ICCID != iccid {
+			t.Fatalf("ready SIM: %+v", r)
+		}
+	})
 }

@@ -2,6 +2,7 @@ package qmi
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"time"
@@ -13,11 +14,6 @@ import (
 	"github.com/damonto/wwan-go/sim/simfile"
 )
 
-var qmiSIMICCIDFile = qcom.File{
-	Session: uim.SessionTypePrimaryGW,
-	Path:    []byte{0x3F, 0x00, 0x2F, 0xE2},
-}
-
 const (
 	qmiSIMICCIDFileSize     = 10
 	qmiSIMICCIDTimeout      = 2 * time.Second
@@ -25,17 +21,21 @@ const (
 )
 
 func (b *Backend) SIMInfo(ctx context.Context) (SIMInfo, error) {
-	result, err := b.simInfo(ctx)
+	status, err := b.client.CardStatus(ctx)
 	if err != nil {
 		return SIMInfo{}, err
 	}
-	if result.State == SIMStateAbsent {
+	slot := cardStatusSlot(status, b.client.LogicalSlot())
+	result := b.simInfoFromCardStatus(ctx, status)
+	if result.State == SIMStateAbsent || result.State == SIMStateFailure || !canQueryCard(status, slot) {
 		return result, nil
 	}
 	enrichmentCtx, cancel := context.WithTimeout(ctx, qmiSIMEnrichmentTimeout)
 	defer cancel()
-	if r, err := qcom.Call(enrichmentCtx, b.client, &uim.GetATRRequest{Slot: uim.Slot(b.client.Slot())}); err == nil && r.ATRValue != nil {
-		result.ATR = *r.ATRValue
+	if len(result.ATR) == 0 {
+		if r, err := qcom.Call(enrichmentCtx, b.client, &uim.GetATRRequest{Slot: slot}); err == nil && r.ATRValue != nil {
+			result.ATR = *r.ATRValue
+		}
 	}
 	if result.ICCID == "" {
 		if value, readErr := qcom.Call(enrichmentCtx, b.client, &dms.UIMGetICCIDRequest{}); readErr == nil {
@@ -65,18 +65,76 @@ func (b *Backend) simInfo(ctx context.Context) (SIMInfo, error) {
 
 func (b *Backend) simInfoFromCardStatus(ctx context.Context, status qcom.CardStatus) SIMInfo {
 	result := basicSIMInfo(status, b.client.Slot())
+	slot := cardStatusSlot(status, b.client.LogicalSlot())
+	card := cardAt(status, slot)
+	if card == nil || !cardStatusValid(*card) || card.State != uim.CardStatePresent {
+		return result
+	}
+	result.ATR = slices.Clone(card.ATR)
+	result.ICCID = decodeSlotICCID(card.ICCID)
+	if len(card.EID) == 16 {
+		result.EID = hex.EncodeToString(card.EID)
+	}
+	if !canQueryCard(status, slot) {
+		return result
+	}
+	if result.ICCID == "" {
+		iccid, err := b.readSIMICCID(ctx, slot)
+		if err != nil {
+			return result
+		}
+		result.ICCID = iccid
+	}
 	if !simIdentityReady(status) {
 		return result
 	}
-	iccid, err := b.readSIMICCID(ctx)
-	if err != nil {
-		return result
-	}
-	result.ICCID = iccid
-	if metadata, ok := b.cachedSIMMetadata(iccid); ok {
+	if metadata, ok := b.cachedSIMMetadata(result.ICCID); ok {
 		applySIMMetadata(&result, metadata)
 	}
 	return result
+}
+
+// GetCardStatus and GetATR address logical slots. An unprovisioned card
+// has no primary GW index, so use the client's selected logical slot.
+func cardStatusSlot(status qcom.CardStatus, fallback uim.Slot) uim.Slot {
+	if status.IndexGWPrimary == 0xffff {
+		return fallback
+	}
+	index := int(status.IndexGWPrimary >> 8)
+	if index >= len(status.Cards) {
+		return 0
+	}
+	return uim.Slot(index + 1)
+}
+
+func cardAt(status qcom.CardStatus, slot uim.Slot) *qcom.Card {
+	if slot < 1 || int(slot) > len(status.Cards) {
+		return nil
+	}
+	return &status.Cards[slot-1]
+}
+
+// Qualcomm UIM marks even an absent state unknown when validity is false.
+func cardStatusValid(card qcom.Card) bool {
+	return card.StatusValid == nil || *card.StatusValid
+}
+
+func canQueryCard(status qcom.CardStatus, slot uim.Slot) bool {
+	card := cardAt(status, slot)
+	if card == nil || !cardStatusValid(*card) || card.State != uim.CardStatePresent || (card.SIMBusy != nil && *card.SIMBusy) {
+		return false
+	}
+	if _, app, ok := primarySIMApplication(status); ok {
+		return app.State != uim.AppStateUnknown && app.State != uim.AppStateDetected
+	}
+	// A card without a provisioning session can still host an ISD-R. Defer
+	// active queries while the modem initializes any candidate SIM application.
+	for _, app := range card.Applications {
+		if (app.Type == uim.AppTypeSIM || app.Type == uim.AppTypeUSIM) && (app.State == uim.AppStateUnknown || app.State == uim.AppStateDetected) {
+			return false
+		}
+	}
+	return true
 }
 
 func simIdentityReady(status qcom.CardStatus) bool {
@@ -90,11 +148,17 @@ func basicSIMInfo(status qcom.CardStatus, slot uint8) SIMInfo {
 		PINRetries: uint8(min(pin.PINRetries, 255)), PUKRetries: uint8(min(pin.PUKRetries, 255))}
 }
 
-func (b *Backend) readSIMICCID(ctx context.Context) (string, error) {
+func (b *Backend) readSIMICCID(ctx context.Context, slot uim.Slot) (string, error) {
+	// EF_ICCID belongs to the MF. QCRIL reads it on the card slot even
+	// when there is no primary GW provisioning session.
+	session, err := qcom.CardSessionForSlot(uint8(slot))
+	if err != nil {
+		return "", err
+	}
 	readCtx, cancel := context.WithTimeout(ctx, qmiSIMICCIDTimeout)
 	defer cancel()
 	raw, err := b.client.ReadTransparent(readCtx, qcom.TransparentRead{
-		File:   qmiSIMICCIDFile,
+		File:   qcom.File{Session: session, Path: []byte{0x3F, 0x00, 0x2F, 0xE2}},
 		Length: qmiSIMICCIDFileSize,
 	})
 	if err != nil {
@@ -125,6 +189,9 @@ func simSlotsFromStatus(status qcom.SlotStatus) []SIMSlot {
 			ICCID:  decodeSlotICCID(slot.ICCID),
 			ATR:    slices.Clone(slot.ATR),
 		}
+		if slot.IsEUICCKnown && slot.IsEUICC && len(slot.EID) == 16 {
+			slots[i].EID = hex.EncodeToString(slot.EID)
+		}
 	}
 	return slots
 }
@@ -154,13 +221,16 @@ func simStateFromCardStatus(status qcom.CardStatus) SIMState {
 	}
 	if int(status.IndexGWPrimary>>8) >= len(status.Cards) {
 		for _, card := range status.Cards {
-			if card.State != uim.CardStateAbsent {
+			if !cardStatusValid(card) || card.State != uim.CardStateAbsent {
 				return SIMStateUnknown
 			}
 		}
 		return SIMStateAbsent
 	}
 	card, app, ok := primarySIMApplication(status)
+	if !cardStatusValid(card) {
+		return SIMStateUnknown
+	}
 	if card.State == uim.CardStateAbsent {
 		return SIMStateAbsent
 	}

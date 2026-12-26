@@ -847,6 +847,42 @@ func TestClientReallocatesInvalidServiceClient(t *testing.T) {
 	}
 }
 
+type proxyFakeTransport struct{ fakeTransport }
+
+func (*proxyFakeTransport) UsesProxy() bool { return true }
+
+func TestProxyServiceTransactionSurvivesClientReopen(t *testing.T) {
+	exchange := func(wantErr error) uint16 {
+		var id uint16
+		tr := &proxyFakeTransport{fakeTransport{t: t, calls: []transportCall{
+			{resp: successResponse(ctl.MessageGetClientID, tlv.Bytes(1, []byte{uim.Service, 5}))},
+			{
+				check: func(req Request) { id = req.TransactionID },
+				resp:  successResponse(uim.MessageGetCardStatus),
+				err:   wantErr,
+			},
+			{resp: successResponse(ctl.MessageReleaseClientID)},
+		}}}
+		client, err := NewClient(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.Exchange(t.Context(), uim.Service, uim.MessageGetCardStatus, nil)
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("Exchange() error = %v, want %v", err, wantErr)
+		}
+		if err := client.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	first := exchange(context.DeadlineExceeded)
+	second := exchange(nil)
+	if first == 0 || second == 0 || first == second {
+		t.Fatalf("two proxy connections used service transactions %d and %d", first, second)
+	}
+}
+
 func TestClientNextTransactionIDSkipsZero(t *testing.T) {
 	tests := []struct {
 		name    string

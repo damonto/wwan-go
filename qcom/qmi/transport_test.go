@@ -769,6 +769,26 @@ func TestTransportCancelsBlockedWrite(t *testing.T) {
 	}
 }
 
+func TestResponseTimeoutIdentifiesSentRequest(t *testing.T) {
+	conn := newAsyncDeadlineConn()
+	tr := New(conn)
+	defer tr.Close()
+	req := qcom.Request{Service: uim.Service, ClientID: 7, TransactionID: 1, MessageID: uim.MessageGetCardStatus, Timeout: 20 * time.Millisecond}
+	if err := tr.writeGate.Acquire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_, err := tr.Do(t.Context(), req)
+	tr.writeGate.Release()
+	var timeout *ResponseTimeoutError
+	if !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) {
+		t.Fatalf("timeout before write: %v", err)
+	}
+	_, err = tr.Do(t.Context(), req)
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &timeout) || timeout.Service != req.Service || timeout.ClientID != req.ClientID || timeout.Message != req.MessageID {
+		t.Fatalf("timeout after write: %v", err)
+	}
+}
+
 func TestTransportTerminatesOnUncertainClientIDAllocation(t *testing.T) {
 	tests := []struct {
 		name string

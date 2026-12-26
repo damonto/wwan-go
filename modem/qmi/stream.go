@@ -202,6 +202,7 @@ func (b *Backend) WatchSIM(ctx context.Context) (<-chan Result[SIMInfo], error) 
 
 		resync := time.NewTimer(watch.ResyncInterval)
 		defer resync.Stop()
+		retryDelay := watch.PollInterval
 		var enrichment *time.Timer
 		var enrichmentC <-chan time.Time
 		type enrichmentResult struct {
@@ -276,8 +277,21 @@ func (b *Backend) WatchSIM(ctx context.Context) (<-chan Result[SIMInfo], error) 
 				if !contract.SendStreamResult(watchCtx, out, result.result) || result.result.Err != nil {
 					return
 				}
+				// Firmware need not signal when identity becomes readable after a
+				// partial card status. Back off to the usual resync interval.
+				info := result.result.Value
+				if info.ICCID == "" && (info.State == SIMStateReady || (info.State == SIMStateUnknown && info.EID == "")) {
+					resync.Reset(retryDelay)
+					retryDelay = min(2*retryDelay, watch.ResyncInterval)
+				} else {
+					resync.Reset(watch.ResyncInterval)
+					retryDelay = watch.PollInterval
+				}
 			case <-resync.C:
-				scheduleEnrichment(0)
+				// An indication may already have scheduled a newer query.
+				if enrichmentC == nil && enrichmentCancel == nil {
+					scheduleEnrichment(0)
+				}
 				resync.Reset(watch.ResyncInterval)
 			}
 

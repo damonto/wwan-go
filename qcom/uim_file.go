@@ -47,6 +47,24 @@ type File struct {
 	Path    []byte
 }
 
+// CardSessionForSlot returns the card-level UIM session for a one-based slot.
+func CardSessionForSlot(slot uint8) (uim.SessionType, error) {
+	switch slot {
+	case 1:
+		return uim.SessionTypeCardOnSlot1, nil
+	case 2:
+		return uim.SessionTypeCardOnSlot2, nil
+	case 3:
+		return uim.SessionTypeCardOnSlot3, nil
+	case 4:
+		return uim.SessionTypeCardOnSlot4, nil
+	case 5:
+		return uim.SessionTypeCardOnSlot5, nil
+	default:
+		return 0, fmt.Errorf("mapping card session: slot %d is out of range", slot)
+	}
+}
+
 type TransparentRead struct {
 	File        File
 	Offset      uint16

@@ -3,10 +3,13 @@
 package controlproxy
 
 import (
+	"log/slog"
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
 	"github.com/damonto/wwan-go/qcom/idl/ctl"
+	"github.com/damonto/wwan-go/qcom/idl/uim"
+	"github.com/damonto/wwan-go/qcom/idl/uimremote"
 )
 
 type qmiTransaction struct {
@@ -37,6 +40,7 @@ func newQMIRoutes() qmiRoutes {
 }
 
 func (r *qmiRoutes) forget(client *qmiPeer) {
+	client.remapped = nil
 	for addr, owner := range r.owners {
 		if client == owner {
 			delete(r.owners, addr)
@@ -59,13 +63,31 @@ func (r *qmiRoutes) expire(now time.Time) {
 	r.nextExpiry = now.Add(time.Second)
 	for key, req := range r.pending {
 		if !now.Before(req.expires) {
-			delete(r.pending, key)
+			r.remove(key, req)
 		}
 	}
 }
 
+func (r *qmiRoutes) remove(key qmiTransaction, req qmiPending) {
+	delete(r.pending, key)
+	if key.address.service != ctl.Service && key.id != req.original && req.client != nil {
+		delete(req.client.remapped, qmiTransaction{key.address, req.original})
+	}
+}
+
+// UIM and UIM Remote use payload tokens for deferred operations. Neither
+// service refers to a previous header transaction ID in its requests.
+func (r *qmiRoutes) uimWireID(addr qmiAddress) (uint16, bool) {
+	for id := uint16(0xffff); id > 0; id-- {
+		if _, busy := r.pending[qmiTransaction{addr, id}]; !busy {
+			return id, true
+		}
+	}
+	return 0, false
+}
+
 // request assigns a device-side CTL transaction number. Service transactions
-// retain their IDs: vendor abort commands may refer to them in their payload.
+// normally retain their IDs: vendor abort commands may refer to them.
 func (r *qmiRoutes) request(client *qmiPeer, f qmiFrame) qcom.QMIError {
 	now := time.Now()
 	r.expire(now)
@@ -80,8 +102,26 @@ func (r *qmiRoutes) request(client *qmiPeer, f qmiFrame) qcom.QMIError {
 		if owner := r.owners[addr]; owner != nil && owner != client {
 			return qcom.QMIErrorInvalidClientID
 		}
-		if _, busy := r.pending[key]; busy {
+		if client.remapped[key] {
 			return qcom.QMIErrorInvalidTransactionID
+		}
+		if pending, busy := r.pending[key]; busy {
+			if (addr.service != uim.Service && addr.service != uimremote.Service) ||
+				(pending.client == client && pending.original == original) {
+				return qcom.QMIErrorInvalidTransactionID
+			}
+			wireID, ok := r.uimWireID(addr)
+			if !ok {
+				return qcom.QMIErrorInvalidTransactionID
+			}
+			slog.Debug("QMI proxy remapped outstanding UIM transaction ID", "service", addr.service,
+				"cid", addr.cid, "transaction", original, "wire_transaction", wireID)
+			if client.remapped == nil {
+				client.remapped = make(map[qmiTransaction]bool)
+			}
+			client.remapped[key] = true
+			key.id = wireID
+			f.setTransaction(wireID)
 		}
 		r.owners[addr] = client
 	} else {
@@ -131,7 +171,7 @@ func (r *qmiRoutes) response(f qmiFrame) *qmiPeer {
 	if !ok || req.message != f.message() {
 		return nil
 	}
-	delete(r.pending, key)
+	r.remove(key, req)
 	f.setTransaction(req.original)
 	if f.control() && req.message == ctl.MessageGetClientID && req.client != nil {
 		if addr, ok := f.cidTLV(true); ok {
