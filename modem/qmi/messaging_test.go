@@ -34,7 +34,7 @@ func TestListMessagesIsolatesMalformedPDUs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := &messagingTestTransport{readErr: tt.readErr}
 			for i := range 6 {
-				pdu := messagingTestPDU([]byte(fmt.Sprintf("message %d", i+1)))
+				pdu := messagingTestPDU(fmt.Appendf(nil, "message %d", i+1))
 				if i == 1 {
 					pdu = tt.secondPDU
 				}
