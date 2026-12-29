@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/ElMostafaIdrassi/goscard"
+	"github.com/telesma-app/pcsc"
 )
 
 func TestOpenRejectsEmptyReaderName(t *testing.T) {
@@ -55,33 +55,29 @@ func TestOpenUsesCallerContext(t *testing.T) {
 	}
 }
 
-func TestIORequestForProtocol(t *testing.T) {
-	tests := []struct {
-		name     string
-		protocol goscard.SCardProtocol
-		want     *goscard.SCardIORequest
-		wantErr  bool
+func TestBackendErrorPreservesPCSCError(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want error
 	}{
-		{name: "t0", protocol: goscard.SCardProtocolT0, want: &goscard.SCardIoRequestT0},
-		{name: "t1", protocol: goscard.SCardProtocolT1, want: &goscard.SCardIoRequestT1},
-		{name: "unsupported", protocol: goscard.SCardProtocolRaw, wantErr: true},
-	}
-
-	for _, tt := range tests {
+		{"unknown reader", &pcsc.Error{Operation: "SCardConnect", Code: 0x80100009}, ErrReaderNotFound},
+		{"missing runtime", pcsc.ErrUnavailable, ErrServiceUnavailable},
+		{"service stopped", pcsc.ErrServiceStopped, ErrServiceUnavailable},
+		{"no service", &pcsc.Error{Operation: "SCardEstablishContext", Code: 0x8010001d}, ErrServiceUnavailable},
+		{"other PC/SC error", pcsc.ErrSharingViolation, pcsc.ErrSharingViolation},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ioRequestForProtocol(tt.protocol)
-			if tt.wantErr {
-				if err == nil {
-					t.Fatal("ioRequestForProtocol() error = nil, want error")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("ioRequestForProtocol() error = %v", err)
-			}
-			if got != tt.want {
-				t.Fatalf("ioRequestForProtocol() = %p, want %p", got, tt.want)
+			err := backendError(tt.err)
+			if !errors.Is(err, tt.want) || !errors.Is(err, tt.err) {
+				t.Fatalf("backendError(%v) = %v, want both %v and the original error", tt.err, err, tt.want)
 			}
 		})
+	}
+}
+
+func TestResetRequiresExclusiveConnection(t *testing.T) {
+	if err := new(Reader).ResetExclusive(t.Context()); err == nil {
+		t.Fatal("ResetExclusive succeeded on a shared reader")
 	}
 }

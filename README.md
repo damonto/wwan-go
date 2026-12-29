@@ -57,6 +57,14 @@ or `modem.AccessDirect` to select the transport explicitly.
 | [sim](sim/) | Read SIM identities, authenticate, and handle [SIM Toolkit](sim/stk/) commands over AT, CCID, QMI UIM, or MBIM. |
 | [at](at/), [ccid](ccid/), [apdu](apdu/) | Encode APDUs and exchange them over AT serial (Linux or Windows) or a smart card reader (requires a PC/SC runtime). |
 
+### PC/SC readers
+
+Use `ccid.ListReaders(ctx)` to discover readers and `ccid.Open(ctx, name)` for
+a shared T=0 connection. Workflows that manage card-wide state can request
+`ccid.OpenExclusive(ctx, name)` and reset the card with `ResetExclusive(ctx)`.
+Both modes use the same CGO-free PC/SC backend and require the platform PC/SC
+runtime.
+
 ### Qualcomm service messages
 
 Use `qcom.Call(ctx, client, &nas.GetServingSystemRequest{})` to query the
