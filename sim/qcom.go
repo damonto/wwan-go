@@ -155,7 +155,7 @@ func (r *QCOM) SMSPPDownload(ctx context.Context, req simcard.SMSPPDownloadReque
 		TPDU:                 slices.Clone(req.TPDU),
 	}.Envelope()
 	if err != nil {
-		return simcard.SMSPPDownloadResponse{}, fmt.Errorf("building SMS-PP envelope: %w", err)
+		return simcard.SMSPPDownloadResponse{}, err
 	}
 
 	resp, err := r.client.SendEnvelope(ctx, envelope)

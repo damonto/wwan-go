@@ -70,7 +70,7 @@ func qcomSoCControlPorts(ctx context.Context, cfg discoveryConfig) ([]Port, stri
 				continue
 			}
 			if valid, err := validCharacterDevice(port.Path, cfg.requireNode); err != nil {
-				return nil, "", fmt.Errorf("inspecting Qualcomm SoC node %s: %w", port.Path, err)
+				return nil, "", err
 			} else if !valid {
 				continue
 			}

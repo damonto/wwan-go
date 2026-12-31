@@ -64,6 +64,22 @@ func TestSessionAllocation(t *testing.T) {
 	}
 }
 
+func TestSessionAllocationDisconnectError(t *testing.T) {
+	b := New(nil, "/dev/test")
+	client := &staleSessionClient{
+		maximum:       4,
+		states:        map[uint32]mbimproto.ActivationState{3: mbimproto.ActivationStateActivated},
+		disconnectErr: context.DeadlineExceeded,
+	}
+	_, err := b.reserveSession(t.Context(), client, nil, internetSession)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("reserveSession() error = %v, want deadline exceeded", err)
+	}
+	if want := "disconnecting Internet session 3: context deadline exceeded"; err.Error() != want {
+		t.Errorf("reserveSession() error = %q, want %q", err, want)
+	}
+}
+
 func TestExplicitInternetIDLimitsFirstConnectionCleanup(t *testing.T) {
 	backend := New(nil, "/dev/test")
 	client := &staleSessionClient{

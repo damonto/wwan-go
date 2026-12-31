@@ -3,7 +3,6 @@ package sim
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/damonto/wwan-go/sim/stk"
@@ -96,7 +95,7 @@ func (s *STK) Run(ctx context.Context, callbacks STKCallbacks) error {
 				return nil
 			}
 			if session.Err != nil {
-				return fmt.Errorf("watching STK commands: %w", session.Err)
+				return session.Err
 			}
 			if err := s.Handle(runCtx, session, callbacks); err != nil {
 				return err

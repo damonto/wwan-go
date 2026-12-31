@@ -89,12 +89,15 @@ func (ep *watchEndpoint) send(ctx context.Context, id MessageID, values tlv.TLVs
 	}
 	_, err, rejected := c.exchangeLocked(ctx, ep.serviceBinding, Request{Service: ep.service, MessageID: id, TLVs: values})
 	if rejected {
-		return errors.Join(err, errWatchRejected)
+		return &watchRegistrationRejected{err}
 	}
 	return err
 }
 
-var errWatchRejected = errors.New("QMI watch registration rejected on stale endpoint")
+// Only a rejection reported by exchangeLocked permits a registration retry.
+type watchRegistrationRejected struct{ error }
+
+func (e *watchRegistrationRejected) Unwrap() error { return e.error }
 
 func registerCommand[R tlvUnmarshaler](ctx context.Context, ep *watchEndpoint, m Command[R]) error {
 	req, err := NewRequest(m)
@@ -128,7 +131,7 @@ func (c *Client) startWatch(ctx context.Context, service ServiceType, reg regist
 			return nil, watchStreams{}, err
 		}
 		watchCtx, streams, err := ep.subscribe(ctx, tr, reg, ids)
-		if attempt == 0 && errors.Is(err, errWatchRejected) && ctx.Err() == nil {
+		if _, rejected := errors.AsType[*watchRegistrationRejected](err); attempt == 0 && rejected && ctx.Err() == nil {
 			continue
 		}
 		return watchCtx, streams, err

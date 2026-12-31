@@ -135,7 +135,7 @@ func (u *Card) authenticate3G(ctx context.Context, aid, rand, autn []byte, eapAK
 	}
 	var result command.Authenticate3GResult
 	if err := result.UnmarshalBinary(payload); err != nil {
-		return AKAResult{}, fmt.Errorf("authenticating USIM: %w", err)
+		return AKAResult{}, err
 	}
 	return AKAResult{
 		RES:    result.RES,
@@ -149,7 +149,7 @@ func (u *Card) authenticate3G(ctx context.Context, aid, rand, autn []byte, eapAK
 func (u *Card) SMSPPDownload(ctx context.Context, req simcard.SMSPPDownloadRequest) (simcard.SMSPPDownloadResponse, error) {
 	resp, err := u.tx.SMSPPDownload(ctx, req)
 	if err != nil {
-		return simcard.SMSPPDownloadResponse{}, fmt.Errorf("running SMS-PP data download: %w", err)
+		return simcard.SMSPPDownloadResponse{}, err
 	}
 	return resp, nil
 }
@@ -173,7 +173,7 @@ func (u *Card) load(ctx context.Context) error {
 	}
 	var iccid simfile.ICCID
 	if err := iccid.UnmarshalBinary(iccidData); err != nil {
-		return fmt.Errorf("loading ICCID: %w", err)
+		return err
 	}
 	u.iccid = iccid.String()
 
@@ -183,7 +183,7 @@ func (u *Card) load(ctx context.Context) error {
 	}
 	var imsi simfile.IMSI
 	if err := imsi.UnmarshalBinary(imsiData); err != nil {
-		return fmt.Errorf("loading IMSI: %w", err)
+		return err
 	}
 	adData, err := usimApp.Transparent(ctx, fileEFAD)
 	if err != nil {
@@ -191,7 +191,7 @@ func (u *Card) load(ctx context.Context) error {
 	}
 	var ad simfile.AdministrativeData
 	if err := ad.UnmarshalBinary(adData); err != nil {
-		return fmt.Errorf("loading EF_AD: %w", err)
+		return err
 	}
 	mnc, err := mncFromIMSI(imsi.Digits, ad.MNCLength)
 	if err != nil {

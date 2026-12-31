@@ -332,7 +332,7 @@ func TestSTKRunReturnsTransportStreamError(t *testing.T) {
 			}
 
 			err = stk.Run(context.Background(), STKCallbacks{})
-			if !errors.Is(err, tt.err) {
+			if err != tt.err {
 				t.Fatalf("Run() error = %v, want %v", err, tt.err)
 			}
 			select {

@@ -163,7 +163,7 @@ func (b *Backend) WatchStatus(ctx context.Context) (<-chan Result[Status], error
 				}
 				var radio mbimproto.RadioStateInfo
 				if err := radio.UnmarshalBinary(result.Value.InformationBuffer); err != nil {
-					sendWatchError(watchCtx, out, watchErrorResult(current, "decoding radio state indication", err))
+					sendWatchError(watchCtx, out, Result[Status]{Value: current, Err: err})
 					return
 				}
 				current.Power = powerState(radio)
@@ -181,7 +181,7 @@ func (b *Backend) WatchStatus(ctx context.Context) (<-chan Result[Status], error
 				}
 				ready := mbimproto.SubscriberReadyStatusResponse{MBIMExVersion: version}
 				if err := ready.UnmarshalBinary(result.Value.InformationBuffer); err != nil {
-					sendWatchError(watchCtx, out, watchErrorResult(current, "decoding subscriber status indication", err))
+					sendWatchError(watchCtx, out, Result[Status]{Value: current, Err: err})
 					return
 				}
 				previousSIM := current.SIM
@@ -203,7 +203,7 @@ func (b *Backend) WatchStatus(ctx context.Context) (<-chan Result[Status], error
 				}
 				registration := mbimproto.RegistrationStateInfo{MBIMExVersion: version}
 				if err := registration.UnmarshalBinary(result.Value.InformationBuffer); err != nil {
-					sendWatchError(watchCtx, out, watchErrorResult(current, "decoding registration state indication", err))
+					sendWatchError(watchCtx, out, Result[Status]{Value: current, Err: err})
 					return
 				}
 				applyRegistrationToStatus(&current, registration)
@@ -221,7 +221,7 @@ func (b *Backend) WatchStatus(ctx context.Context) (<-chan Result[Status], error
 				}
 				packet := mbimproto.PacketServiceInfo{MBIMExVersion: version}
 				if err := packet.UnmarshalBinary(result.Value.InformationBuffer); err != nil {
-					sendWatchError(watchCtx, out, watchErrorResult(current, "decoding packet service indication", err))
+					sendWatchError(watchCtx, out, Result[Status]{Value: current, Err: err})
 					return
 				}
 				applyPacketToStatus(&current, packet)
@@ -335,7 +335,7 @@ func (b *Backend) WatchSIM(ctx context.Context) (<-chan Result[SIMInfo], error) 
 				}
 				ready := mbimproto.SubscriberReadyStatusResponse{MBIMExVersion: version}
 				if err := ready.UnmarshalBinary(result.Value.InformationBuffer); err != nil {
-					sendWatchError(watchCtx, out, watchErrorResult(SIMInfo{}, "decoding subscriber status indication", err))
+					sendWatchError(watchCtx, out, Result[SIMInfo]{Err: err})
 					return
 				}
 				previousSIM := current.State
@@ -426,7 +426,7 @@ func (b *Backend) WatchNetwork(ctx context.Context) (<-chan Result[NetworkStatus
 				}
 				registration := mbimproto.RegistrationStateInfo{MBIMExVersion: version}
 				if err := registration.UnmarshalBinary(result.Value.InformationBuffer); err != nil {
-					sendWatchError(watchCtx, out, watchErrorResult(current, "decoding registration state indication", err))
+					sendWatchError(watchCtx, out, Result[NetworkStatus]{Value: current, Err: err})
 					return
 				}
 				applyRegistration(&current, registration)
@@ -444,7 +444,7 @@ func (b *Backend) WatchNetwork(ctx context.Context) (<-chan Result[NetworkStatus
 				}
 				packet := mbimproto.PacketServiceInfo{MBIMExVersion: version}
 				if err := packet.UnmarshalBinary(result.Value.InformationBuffer); err != nil {
-					sendWatchError(watchCtx, out, watchErrorResult(current, "decoding packet service indication", err))
+					sendWatchError(watchCtx, out, Result[NetworkStatus]{Value: current, Err: err})
 					return
 				}
 				applyPacketService(&current, packet)
@@ -487,7 +487,7 @@ func decodeSignalIndication(result mbimproto.WatchResult[mbimproto.Indication], 
 	}
 	signal := mbimproto.SignalStateInfo{MBIMExVersion: version}
 	if err := signal.UnmarshalBinary(result.Value.InformationBuffer); err != nil {
-		return watchErrorResult(Signal{}, "decoding signal state indication", err)
+		return Result[Signal]{Err: err}
 	}
 	return Result[Signal]{Value: signalFromState(signal)}
 }

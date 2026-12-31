@@ -48,7 +48,7 @@ func (c CSIMCommand) MarshalText() ([]byte, error) {
 func (c *CSIMCommand) UnmarshalText(text []byte) error {
 	body, ok := strings.CutPrefix(strings.TrimSpace(string(text)), "AT+CSIM=")
 	if !ok {
-		return fmt.Errorf("invalid CSIM command: %q", text)
+		return errors.New("invalid CSIM command: missing AT+CSIM= prefix")
 	}
 	if !strings.Contains(body, ",") {
 		return errors.New("invalid CSIM command: length separator is missing")
@@ -89,24 +89,41 @@ func (r *CSIMResponse) UnmarshalText(text []byte) error {
 		}
 	}
 
-	var err error
+	var lineErrors []error
+	lineNumber := 0
 	for line := range strings.SplitSeq(raw, "\n") {
+		lineNumber++
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "+") {
 			continue
 		}
-		if unmarshalErr := r.unmarshalBody(line, true); unmarshalErr == nil {
+		err := r.unmarshalBody(line, true)
+		if err == nil {
 			return nil
-		} else {
-			err = errors.Join(err, fmt.Errorf("%q: %w", line, unmarshalErr))
 		}
+		lineErrors = append(lineErrors, fmt.Errorf("CSIM response line %d: %w", lineNumber, err))
 	}
-	if err != nil {
-		return fmt.Errorf("invalid CSIM response: %w", err)
+	switch len(lineErrors) {
+	case 0:
+		return errors.New("CSIM response contains no data line")
+	case 1:
+		return lineErrors[0]
+	default:
+		return &csimLineErrors{lines: lineErrors}
 	}
-
-	return fmt.Errorf("invalid CSIM response: %q", raw)
 }
+
+// Multiple candidate lines can fail for different reasons. Keep each cause
+// inspectable while reporting the first failure and the count in logs.
+type csimLineErrors struct {
+	lines []error
+}
+
+func (e *csimLineErrors) Error() string {
+	return fmt.Sprintf("%v (and %d more)", e.lines[0], len(e.lines)-1)
+}
+
+func (e *csimLineErrors) Unwrap() []error { return e.lines }
 
 func (r *CSIMResponse) unmarshalBody(body string, requireKnownStatusWord bool) error {
 	var response csimData
@@ -146,7 +163,7 @@ func (d *csimData) UnmarshalText(text []byte) error {
 		lengthField = strings.TrimSpace(lengthField)
 		n, err := strconv.Atoi(lengthField)
 		if err != nil || n < 0 {
-			return fmt.Errorf("invalid CSIM length %q", lengthField)
+			return errors.New("invalid CSIM length: expected a nonnegative decimal integer")
 		}
 		wantLen = n
 		hexData = dataField

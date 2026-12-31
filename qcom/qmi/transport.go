@@ -480,12 +480,17 @@ func (t *Transport) startReader() {
 
 func (t *Transport) readLoop() {
 	for {
+		frame, err := ReadFrame(t.conn)
+		if err != nil {
+			t.fail(&TransportError{Err: fmt.Errorf("reading QMI message: %w", err)})
+			return
+		}
 		var wire Response
-		if _, err := wire.ReadFrom(t.conn); err != nil {
+		if err := wire.UnmarshalBinary(frame); err != nil {
 			if errors.Is(err, errUnexpectedServiceMessageType) {
 				continue
 			}
-			t.fail(&TransportError{Err: fmt.Errorf("reading QMI message: %w", err)})
+			t.fail(&TransportError{Err: err})
 			return
 		}
 		switch {

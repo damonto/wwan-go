@@ -143,7 +143,7 @@ func readFrame(r io.Reader) ([]byte, int64, error) {
 
 	length := int(binary.LittleEndian.Uint16(header[1:3])) + 1
 	if length < len(header) {
-		return nil, read, errors.New("reading QMI frame: invalid length")
+		return nil, read, fmt.Errorf("invalid QMUX frame length %d", length)
 	}
 
 	frame := make([]byte, length)

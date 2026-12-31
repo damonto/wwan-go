@@ -115,30 +115,24 @@ func (c *Client) waitForCardReady(ctx context.Context, logicalSlot uint8) error 
 }
 
 func pollSlotActivation(ctx context.Context, action string, check func(context.Context) (bool, error)) error {
-	var lastErr error
 	for {
 		ready, err := check(ctx)
 		if err == nil && ready {
 			return nil
 		}
-		lastErr = err
-		if ctx.Err() != nil {
-			if lastErr != nil && !errors.Is(lastErr, ctx.Err()) {
-				return fmt.Errorf("%s: %w", action, errors.Join(ctx.Err(), lastErr))
+		if ctx.Err() == nil {
+			timer := time.NewTimer(slotPollInterval)
+			select {
+			case <-timer.C:
+				continue
+			case <-ctx.Done():
+				timer.Stop()
 			}
-			return fmt.Errorf("%s: %w", action, ctx.Err())
 		}
-
-		timer := time.NewTimer(slotPollInterval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			if lastErr != nil {
-				return fmt.Errorf("%s: %w", action, errors.Join(ctx.Err(), lastErr))
-			}
-			return fmt.Errorf("%s: %w", action, ctx.Err())
-		case <-timer.C:
+		if !errors.Is(err, ctx.Err()) {
+			err = errors.Join(ctx.Err(), err)
 		}
+		return fmt.Errorf("%s: %w", action, err)
 	}
 }
 

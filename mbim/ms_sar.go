@@ -283,13 +283,13 @@ func (c *Client) SetTransmissionStatus(ctx context.Context, notification Transmi
 
 // ReadTransmissionStatus waits for the next SAR transmission status notification.
 func (c *Client) ReadTransmissionStatus(ctx context.Context) (TransmissionStatusInfo, error) {
-	indication, err := c.NextIndication(ctx, ServiceMSSAR, CIDMSSARTransmissionStatus)
+	indication, err := c.nextIndication(ctx, indicationKey{serviceID: ServiceMSSAR, commandID: CIDMSSARTransmissionStatus})
 	if err != nil {
 		return TransmissionStatusInfo{}, fmt.Errorf("reading MBIM SAR transmission notification: %w", err)
 	}
 	var info TransmissionStatusInfo
 	if err := info.UnmarshalBinary(indication.InformationBuffer); err != nil {
-		return TransmissionStatusInfo{}, fmt.Errorf("reading MBIM SAR transmission notification: %w", err)
+		return TransmissionStatusInfo{}, err
 	}
 	return info, nil
 }
@@ -306,11 +306,11 @@ func (c *Client) WatchTransmissionStatus(ctx context.Context) (<-chan Transmissi
 // WatchTransmissionStatusResults streams SAR transmission status
 // notifications and reports receiver or payload errors through the terminal result.
 func (c *Client) WatchTransmissionStatusResults(ctx context.Context) (<-chan WatchResult[TransmissionStatusInfo], error) {
-	indications, err := c.WatchIndicationResults(ctx, ServiceMSSAR, CIDMSSARTransmissionStatus)
+	indications, err := c.watchIndicationResults(ctx, ServiceMSSAR, CIDMSSARTransmissionStatus, "watching MBIM SAR transmission notifications")
 	if err != nil {
-		return nil, fmt.Errorf("watching MBIM SAR transmission notifications: %w", err)
+		return nil, err
 	}
-	return watchDecoded(ctx, indications, "watching MBIM SAR transmission notifications", func(data []byte) (TransmissionStatusInfo, error) {
+	return watchDecoded(ctx, indications, func(data []byte) (TransmissionStatusInfo, error) {
 		var info TransmissionStatusInfo
 		if err := info.UnmarshalBinary(data); err != nil {
 			return TransmissionStatusInfo{}, err

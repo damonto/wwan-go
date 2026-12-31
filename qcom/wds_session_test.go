@@ -330,6 +330,12 @@ func TestOpenPDNsResultSemantics(t *testing.T) {
 					}
 				}
 			}
+			if tt.wantErr {
+				want := "opening PDN 0: start WDS network: call failed\nopening PDN 1: start WDS network: call failed"
+				if err.Error() != want {
+					t.Fatalf("OpenPDNs() error = %q, want %q", err, want)
+				}
+			}
 			if got := transport.callCount(); got != len(transport.calls) {
 				t.Fatalf("transport calls = %d, want %d", got, len(transport.calls))
 			}

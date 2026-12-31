@@ -50,6 +50,9 @@ func (o modemOpener) open(ctx context.Context, port Port, access Access) (*Modem
 		b, selected, err = o.openMBIM(ctx, port.Path, access)
 	}
 	if err != nil {
+		if pathErr, ok := errors.AsType[*os.PathError](err); ok && pathErr.Path == port.Path {
+			return nil, err
+		}
 		return nil, fmt.Errorf("opening modem port %s: %w", port.Path, err)
 	}
 	return newModem(port, selected, b), nil
@@ -70,7 +73,7 @@ func (o modemOpener) validateInput(ctx context.Context, port Port, access Access
 	}
 	info, err := o.stat(port.Path)
 	if err != nil {
-		return fmt.Errorf("opening modem node %s: %w", port.Path, err)
+		return err
 	}
 	if info.Mode()&os.ModeDevice == 0 || info.Mode()&os.ModeCharDevice == 0 {
 		return fmt.Errorf("opening modem node %s: not a character device", port.Path)

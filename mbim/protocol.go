@@ -230,7 +230,7 @@ func (r *Request) MarshalBinary() ([]byte, error) {
 	}
 	command, err := r.Command.MarshalBinary()
 	if err != nil {
-		return nil, fmt.Errorf("encoding MBIM request: %w", err)
+		return nil, err
 	}
 	r.MessageLength = uint32(12 + len(command))
 	buf := make([]byte, 0, r.MessageLength)

@@ -5,7 +5,6 @@ package qmi
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/damonto/wwan-go/cdcwdm"
@@ -26,7 +25,7 @@ func (d DirectDialer) Dial(ctx context.Context) (Conn, error) {
 
 	conn, err := cdcwdm.Open(device)
 	if err != nil {
-		return nil, fmt.Errorf("opening QMI device: %w", err)
+		return nil, err
 	}
 	return conn, nil
 }

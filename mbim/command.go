@@ -1,7 +1,6 @@
 package mbim
 
 import (
-	"fmt"
 	"slices"
 	"time"
 )
@@ -24,8 +23,6 @@ func command(serviceID [16]byte, commandID uint32, commandType CommandType, data
 
 func commandWithError(serviceID [16]byte, commandID uint32, commandType CommandType, data []byte, err error) *Command {
 	command := command(serviceID, commandID, commandType, data)
-	if err != nil {
-		command.marshalErr = fmt.Errorf("encoding command payload: %w", err)
-	}
+	command.marshalErr = err
 	return command
 }

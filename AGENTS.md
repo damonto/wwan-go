@@ -84,6 +84,8 @@ and repository documentation use English.
 - Return early on errors. Use `errors.New` for fixed errors, `%w` when adding useful
   operation context, and `errors.Is`/`errors.As` for classification. Preserve typed
   protocol errors and partial-result contracts; do not classify errors by their text.
+  Return the error directly when it already identifies the failed operation. Wrap
+  it when adding a missing detail such as a session ID or the stage that failed.
   Error text should describe the operation without redundant "failed to" prefixes.
 - Pass `ctx context.Context` first and propagate caller cancellation. Do not store
   request contexts in structs. Prefer concrete types; use generics where the existing

@@ -3,7 +3,6 @@ package sim
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"time"
 
@@ -112,7 +111,7 @@ func (m *MBIM) SMSPPDownload(ctx context.Context, req simcard.SMSPPDownloadReque
 		TPDU:                 slices.Clone(req.TPDU),
 	}.Envelope()
 	if err != nil {
-		return simcard.SMSPPDownloadResponse{}, fmt.Errorf("building SMS-PP envelope: %w", err)
+		return simcard.SMSPPDownloadResponse{}, err
 	}
 	if err := m.client.STKEnvelope(ctx, envelope); err != nil {
 		return simcard.SMSPPDownloadResponse{}, err
@@ -136,11 +135,11 @@ func (m *MBIM) Commands(ctx context.Context, profile stk.Profile) (<-chan STKSes
 	pacs, err := m.client.WatchSTKPACResults(watchCtx)
 	if err != nil {
 		cancel()
-		return nil, fmt.Errorf("watching MBIM STK commands: %w", err)
+		return nil, err
 	}
 	if err := m.setSTKPAC(ctx, profile); err != nil {
 		cancel()
-		return nil, fmt.Errorf("watching MBIM STK commands: %w", err)
+		return nil, err
 	}
 
 	out := make(chan STKSession, mbimSTKQueuedCommandBufferSize)
@@ -164,7 +163,7 @@ func (m *MBIM) Commands(ctx context.Context, profile stk.Profile) (<-chan STKSes
 			var proactive stk.ProactiveCommand
 			if err := proactive.UnmarshalBinary(pac.Command); err != nil {
 				select {
-				case out <- STKSession{Err: fmt.Errorf("parsing MBIM STK proactive command: %w", err)}:
+				case out <- STKSession{Err: err}:
 				case <-ctx.Done():
 				}
 				return

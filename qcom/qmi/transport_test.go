@@ -616,9 +616,11 @@ func TestTransportFailsMalformedFrames(t *testing.T) {
 	tests := []struct {
 		name  string
 		frame []byte
+		want  string
 	}{
 		{
 			name: "unexpected QMUX marker",
+			want: "parsing QMI message: unexpected QMUX marker 0xFF",
 			frame: func() []byte {
 				frame := serviceResultFrame(99, uim.MessageAuthenticate)
 				frame[0] = 0xFF
@@ -627,6 +629,7 @@ func TestTransportFailsMalformedFrames(t *testing.T) {
 		},
 		{
 			name: "unexpected control message type",
+			want: "parsing QMI message: unexpected control QMI message type: 0x04",
 			frame: []byte{
 				0x01, 0x12, 0x00, 0x80, 0x00, 0x00,
 				0x04, 0x01, 0x00, 0xFF, 0x07, 0x00,
@@ -647,8 +650,8 @@ func TestTransportFailsMalformedFrames(t *testing.T) {
 				MessageID:     uim.MessageReadTransparent,
 				Timeout:       time.Second,
 			})
-			if err == nil {
-				t.Fatal("Do() error = nil, want malformed frame error")
+			if _, ok := errors.AsType[*TransportError](err); !ok || err.Error() != tt.want {
+				t.Fatalf("Do() error = %v, want TransportError %q", err, tt.want)
 			}
 		})
 	}

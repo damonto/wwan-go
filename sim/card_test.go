@@ -151,6 +151,26 @@ func TestNew(t *testing.T) {
 	}
 }
 
+func TestCardSMSPPDownloadEmptyTPDU(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		reader simcard.Reader
+	}{
+		{"APDU", &Reader{}},
+		{"MBIM", &MBIM{}},
+		{"QMI", &QCOM{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			card := &Card{tx: tt.reader}
+			_, err := card.SMSPPDownload(t.Context(), simcard.SMSPPDownloadRequest{})
+			const want = "building SMS-PP download envelope: TPDU is empty"
+			if err == nil || err.Error() != want {
+				t.Fatalf("SMSPPDownload() error = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
 func TestMNCFromIMSI(t *testing.T) {
 	tests := []struct {
 		name      string

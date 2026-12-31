@@ -83,14 +83,10 @@ type PDNSession struct {
 // OpenPDN starts a general QMI WDS packet-data call. It does not allocate a NAS
 // client or apply IMS defaults.
 func (c *Client) OpenPDN(ctx context.Context, cfg PDNConfig) (*PDNSession, error) {
-	session, err := c.openPDN(ctx, pdnOpenConfig{
+	return c.openPDN(ctx, pdnOpenConfig{
 		PDNConfig:         cfg,
 		requestedSettings: WDSRuntimeRequestedNetworkSettings,
 	})
-	if err != nil {
-		return nil, fmt.Errorf("opening PDN: %w", err)
-	}
-	return session, nil
 }
 
 // OpenPDNs prepares every WDS client first, then writes Start Network requests
@@ -156,8 +152,7 @@ func (c *Client) OpenPDNs(ctx context.Context, configs []PDNConfig) ([]PDNOpenRe
 	}
 
 	results := make([]PDNOpenResult, len(sessions))
-	var openErr error
-	opened := 0
+	var openErrs []error
 	for i, session := range sessions {
 		err := session.acceptStartResponse(responses[i], responseErrs[i])
 		if err == nil {
@@ -165,15 +160,14 @@ func (c *Client) OpenPDNs(ctx context.Context, configs []PDNConfig) ([]PDNOpenRe
 		}
 		if err != nil {
 			resultErr := errors.Join(err, session.Close())
-			results[i].Err = fmt.Errorf("opening PDN: %w", resultErr)
-			openErr = errors.Join(openErr, fmt.Errorf("opening PDN %d: %w", i, resultErr))
+			results[i].Err = fmt.Errorf("opening PDN %d: %w", i, resultErr)
+			openErrs = append(openErrs, results[i].Err)
 			continue
 		}
 		results[i].Session = session
-		opened++
 	}
-	if opened == 0 {
-		return results, fmt.Errorf("opening PDNs: %w", openErr)
+	if len(openErrs) == len(results) {
+		return results, errors.Join(openErrs...)
 	}
 	return results, nil
 }
@@ -188,7 +182,7 @@ func closePDNSessions(sessions []*PDNSession) error {
 
 func (c *Client) openPDN(ctx context.Context, cfg pdnOpenConfig) (*PDNSession, error) {
 	if c == nil {
-		return nil, errors.New("client is nil")
+		return nil, errors.New("opening PDN: client is nil")
 	}
 	normalized, err := normalizePDNOpenConfig(cfg)
 	if err != nil {

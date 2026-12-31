@@ -44,3 +44,23 @@ func TestMessageDecodeErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestMessageListErrorSummary(t *testing.T) {
+	first := &MessageDecodeError{Err: errors.New("truncated PDU")}
+	second := &MessageDecodeError{Err: errors.New("invalid address")}
+	for _, tt := range []struct {
+		name string
+		list MessageListError
+		want string
+	}{
+		{"empty", MessageListError{}, "decoding message list"},
+		{"one", MessageListError{Errors: []*MessageDecodeError{first}}, first.Error()},
+		{"multiple", MessageListError{Errors: []*MessageDecodeError{first, second}}, first.Error() + " (and 1 more)"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.list.Error(); got != tt.want {
+				t.Errorf("Error() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

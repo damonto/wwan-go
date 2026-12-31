@@ -84,21 +84,20 @@ func (r *Authenticate3GResult) UnmarshalBinary(data []byte) error {
 		return errors.New("parsing AKA response: empty payload")
 	}
 
-	original := slices.Clone(data)
 	payload := data[1:]
-	switch original[0] {
+	switch data[0] {
 	case 0xDB:
 		parsed := Authenticate3GResult{}
 		var err error
-		parsed.RES, payload, err = readAKAChunk(payload, "RES", original)
+		parsed.RES, payload, err = readAKAChunk(payload, "RES")
 		if err != nil {
 			return err
 		}
-		parsed.CK, payload, err = readAKAChunk(payload, "CK", original)
+		parsed.CK, payload, err = readAKAChunk(payload, "CK")
 		if err != nil {
 			return err
 		}
-		parsed.IK, _, err = readAKAChunk(payload, "IK", original)
+		parsed.IK, _, err = readAKAChunk(payload, "IK")
 		if err != nil {
 			return err
 		}
@@ -109,7 +108,7 @@ func (r *Authenticate3GResult) UnmarshalBinary(data []byte) error {
 			*r = Authenticate3GResult{Reject: true}
 			return nil
 		}
-		auts, _, err := readAKAChunk(payload, "AUTS", original)
+		auts, _, err := readAKAChunk(payload, "AUTS")
 		if err != nil {
 			return err
 		}
@@ -118,23 +117,23 @@ func (r *Authenticate3GResult) UnmarshalBinary(data []byte) error {
 			return nil
 		}
 		if len(auts) != 14 {
-			return fmt.Errorf("parsing AKA response: invalid AUTS length %d in %X", len(auts), original)
+			return fmt.Errorf("parsing AKA response: invalid AUTS length %d", len(auts))
 		}
 		*r = Authenticate3GResult{AUTS: auts}
 		return nil
 	default:
-		return fmt.Errorf("parsing AKA response: unexpected payload %X", original)
+		return fmt.Errorf("parsing AKA response: unexpected tag 0x%02X", data[0])
 	}
 }
 
-func readAKAChunk(data []byte, name string, original []byte) ([]byte, []byte, error) {
+func readAKAChunk(data []byte, name string) ([]byte, []byte, error) {
 	if len(data) == 0 {
-		return nil, nil, fmt.Errorf("parsing AKA response: missing %s length in %X", name, original)
+		return nil, nil, fmt.Errorf("parsing AKA response: missing %s length", name)
 	}
 	length := int(data[0])
 	data = data[1:]
 	if len(data) < length {
-		return nil, nil, fmt.Errorf("parsing AKA response: truncated %s in %X", name, original)
+		return nil, nil, fmt.Errorf("parsing AKA response: truncated %s: got %d, want %d", name, len(data), length)
 	}
 	chunk := slices.Clone(data[:length])
 	return chunk, data[length:], nil

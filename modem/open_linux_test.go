@@ -77,6 +77,9 @@ func TestOpenUsesDeclaredPortProtocol(t *testing.T) {
 				if !errors.Is(err, openErr) {
 					t.Fatalf("Open() error = %v, want %v", err, openErr)
 				}
+				if want := "opening modem port " + port.Path + ": " + openErr.Error(); err.Error() != want {
+					t.Errorf("Open() error = %q, want %q", err, want)
+				}
 			} else {
 				if got.Port() != port || got.Protocol() != port.Protocol() || got.Access() != tt.selected {
 					t.Errorf("Open() = (%+v, %s, %s), want (%+v, %s, %s)", got.Port(), got.Protocol(), got.Access(), port, port.Protocol(), tt.selected)
@@ -87,6 +90,28 @@ func TestOpenUsesDeclaredPortProtocol(t *testing.T) {
 			}
 			if qmiCalls != tt.wantQMICalls || mbimCalls != tt.wantMBIMCalls {
 				t.Errorf("open calls = (QMI %d, MBIM %d), want (QMI %d, MBIM %d)", qmiCalls, mbimCalls, tt.wantQMICalls, tt.wantMBIMCalls)
+			}
+		})
+	}
+}
+
+func TestOpenPortDisappearsAfterValidation(t *testing.T) {
+	// Model a device removed between validation and the actual open.
+	opener := modemOpener{
+		stat:     func(string) (os.FileInfo, error) { return testFileInfo{}, nil },
+		openQMI:  openQMI,
+		openMBIM: openMBIM,
+	}
+	for _, kind := range []PortType{PortQMI, PortMBIM} {
+		port := Port{Type: kind, Path: filepath.Join(t.TempDir(), "cdc-wdm0")}
+		t.Run(port.Protocol().String(), func(t *testing.T) {
+			_, err := opener.open(t.Context(), port, AccessDirect)
+			pathErr, ok := errors.AsType[*os.PathError](err)
+			if !ok || pathErr.Path != port.Path || !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("Open() error = %v, want a missing device at %s", err, port.Path)
+			}
+			if err.Error() != pathErr.Error() {
+				t.Errorf("Open() error = %q, want %q", err, pathErr)
 			}
 		})
 	}

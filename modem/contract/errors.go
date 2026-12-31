@@ -32,14 +32,22 @@ func (e *MessageDecodeError) Error() string {
 func (e *MessageDecodeError) Unwrap() error { return e.Err }
 
 // MessageListError reports malformed records omitted from a decoded batch.
-// ListMessages returns this error alongside usable messages. Transport errors
-// never use this type.
+// ListMessages returns this error alongside usable messages. Error summarizes
+// the first failure. Errors contains every malformed record's decoding error.
+// Transport errors never use this type.
 type MessageListError struct {
 	Errors []*MessageDecodeError
 }
 
 func (e *MessageListError) Error() string {
-	return fmt.Sprintf("decoding message list: %v", errors.Join(e.Unwrap()...))
+	switch len(e.Errors) {
+	case 0:
+		return "decoding message list"
+	case 1:
+		return fmt.Sprint(e.Errors[0])
+	default:
+		return fmt.Sprintf("%v (and %d more)", e.Errors[0], len(e.Errors)-1)
+	}
 }
 
 // Unwrap returns the individual decoding errors.

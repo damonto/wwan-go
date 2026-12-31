@@ -85,7 +85,7 @@ func inspectDevice(cfg discoveryConfig, subsystem, name string) (Device, bool, e
 
 	devicePath := filepath.Join(cfg.devRoot, name)
 	if ok, err := validCharacterDevice(devicePath, cfg.requireNode); err != nil {
-		return Device{}, false, fmt.Errorf("inspecting modem node %s: %w", devicePath, err)
+		return Device{}, false, err
 	} else if !ok {
 		return Device{}, false, nil
 	}
@@ -173,7 +173,7 @@ func attachTTYPorts(ctx context.Context, cfg discoveryConfig, devices map[string
 		name := entry.Name()
 		path := filepath.Join(cfg.devRoot, name)
 		if ok, err := validCharacterDevice(path, cfg.requireNode); err != nil {
-			return fmt.Errorf("inspecting modem tty node %s: %w", path, err)
+			return err
 		} else if !ok {
 			continue
 		}

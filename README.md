@@ -48,6 +48,14 @@ the returned modem when done. Auto mode tries the proxy first and falls back
 to direct access only if the proxy connection fails. Use `modem.AccessProxy`
 or `modem.AccessDirect` to select the transport explicitly.
 
+Use `errors.Is` and `errors.As` to inspect the cause of an operation's error.
+For example, `errors.Is(err, modem.ErrPortChanged)` detects when a discovered
+port's protocol or driver has changed by the time you call `modem.Open`.
+
+If `ListMessages` encounters malformed records, it returns the readable
+messages alongside a `*modem.MessageListError`. The error text shows the first
+failure and how many others occurred. Its `Errors` field holds every failure.
+
 ## Protocol and SIM packages
 
 | Package | Use |

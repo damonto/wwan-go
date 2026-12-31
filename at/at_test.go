@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -140,6 +141,7 @@ func TestCSIMResponseUnmarshalText(t *testing.T) {
 		{name: "prefixed", input: "+CMTI: \"SM\",1\n+CSIM: 4,\"9000\"", want: []byte{0x90, 0x00}},
 		{name: "multiline body", input: "noise\n+CSIM: 12,\"DEADBEEF9000\"", want: []byte{0xDE, 0xAD, 0xBE, 0xEF, 0x90, 0x00}},
 		{name: "bare hex", input: "+CMTI: \"SM\",1\n9000", want: []byte{0x90, 0x00}},
+		{name: "valid bare line after noise", input: "noise\n9000", want: []byte{0x90, 0x00}},
 		{name: "bare quoted hex", input: `"9000"`, want: []byte{0x90, 0x00}},
 		{name: "bare length and quoted hex", input: `4,"9000"`, want: []byte{0x90, 0x00}},
 		{name: "bare length and hex", input: `4,9000`, want: []byte{0x90, 0x00}},
@@ -211,15 +213,14 @@ func TestCSIMResponseMarshalBinaryRoundTrip(t *testing.T) {
 
 func TestCSIMResponseUnmarshalTextReportsBareDecodeError(t *testing.T) {
 	var response CSIMResponse
-	err := response.UnmarshalText([]byte("not-hex"))
-	if err == nil {
-		t.Fatal("UnmarshalText() error = nil, want error")
+	input := "+CMTI: 1\n" + strings.Repeat("AB", 1024) + "GG\nZZ"
+	err := response.UnmarshalText([]byte(input))
+	if !errors.Is(err, hex.InvalidByteError('G')) || !errors.Is(err, hex.InvalidByteError('Z')) {
+		t.Fatalf("UnmarshalText() error = %v, want both invalid bytes", err)
 	}
-	if !strings.Contains(err.Error(), `"not-hex"`) {
-		t.Fatalf("UnmarshalText() error = %q, want line context", err.Error())
-	}
-	if !strings.Contains(err.Error(), "invalid CSIM data") {
-		t.Fatalf("UnmarshalText() error = %q, want data error", err.Error())
+	want := "CSIM response line 2: invalid CSIM data: " + hex.InvalidByteError('G').Error() + " (and 1 more)"
+	if err.Error() != want {
+		t.Errorf("UnmarshalText() error = %q, want %q", err, want)
 	}
 }
 
@@ -422,6 +423,17 @@ func TestRunReturnsStructuredATErrors(t *testing.T) {
 	}
 	if err.Error() != "+CME ERROR: 42" {
 		t.Fatalf("run() error = %q, want %q", err.Error(), "+CME ERROR: 42")
+	}
+}
+
+func TestTransmitReadError(t *testing.T) {
+	reader := newReader(&scriptPort{})
+	_, err := reader.Transmit(t.Context(), bytes.Repeat([]byte{0xAB}, 250))
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("Transmit() error = %v, want EOF", err)
+	}
+	if got, want := err.Error(), "AT+CSIM: read response: EOF"; got != want {
+		t.Fatalf("Transmit() error = %q, want %q", got, want)
 	}
 }
 

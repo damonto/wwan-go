@@ -177,6 +177,7 @@ func TestPublicRequestBuildersPropagateEncodingErrors(t *testing.T) {
 	tests := []struct {
 		name    string
 		request *Request
+		wantErr string
 	}{
 		{
 			name: "SAR configuration",
@@ -227,6 +228,7 @@ func TestPublicRequestBuildersPropagateEncodingErrors(t *testing.T) {
 			request: (&NetworkIdleHintSetRequest{
 				Hint: NetworkIdleHintEnabled + 1,
 			}).Request(),
+			wantErr: "encoding MBIM network idle hint: state 2 is outside 0..1",
 		},
 		{
 			name: "UE policy TLV",
@@ -246,6 +248,8 @@ func TestPublicRequestBuildersPropagateEncodingErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, err := tt.request.MarshalBinary(); err == nil {
 				t.Fatal("MarshalBinary() error = nil, want non-nil")
+			} else if tt.wantErr != "" && err.Error() != tt.wantErr {
+				t.Fatalf("MarshalBinary() error = %q, want %q", err, tt.wantErr)
 			}
 		})
 	}

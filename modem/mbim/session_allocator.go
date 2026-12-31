@@ -94,7 +94,7 @@ func (b *Backend) reserveSession(ctx context.Context, client sessionControl, req
 	b.sessionMu.Unlock()
 	if kind == internetSession && !b.internetSessionsPrepared {
 		if err := cleanupStaleInternetSessions(ctx, client, start, end, slots); err != nil {
-			return 0, fmt.Errorf("preparing data sessions: %w", err)
+			return 0, err
 		}
 		b.internetSessionsPrepared = true
 	}
@@ -144,7 +144,7 @@ func cleanupStaleInternetSessions(ctx context.Context, client sessionControl, st
 			continue
 		}
 		if err := disconnectInternetSession(ctx, client, id); err != nil {
-			return fmt.Errorf("cleaning stale Internet session: %w", err)
+			return err
 		}
 	}
 	return nil

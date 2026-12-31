@@ -44,7 +44,7 @@ func (b *Backend) ConnectPort(ctx context.Context, cfg ConnectConfig, port Port)
 		var err error
 		link, err = b.prepareIPALink(ctx, port)
 		if err != nil {
-			return nil, fmt.Errorf("connecting data session: %w", err)
+			return nil, err
 		}
 		interfaceName = link.Name
 	}

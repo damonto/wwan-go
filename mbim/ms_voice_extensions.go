@@ -73,13 +73,13 @@ func (c *Client) NITZ(ctx context.Context) (NITZInfo, error) {
 
 // ReadNITZ waits for the next Network Identity and Time Zone notification.
 func (c *Client) ReadNITZ(ctx context.Context) (NITZInfo, error) {
-	indication, err := c.NextIndication(ctx, ServiceMSVoiceExtensions, CIDMSVoiceExtensionsNITZ)
+	indication, err := c.nextIndication(ctx, indicationKey{serviceID: ServiceMSVoiceExtensions, commandID: CIDMSVoiceExtensionsNITZ})
 	if err != nil {
 		return NITZInfo{}, fmt.Errorf("reading MBIM NITZ notification: %w", err)
 	}
 	info := NITZInfo{MBIMExVersion: nitzVersion(c.mbimExVersion)}
 	if err := info.UnmarshalBinary(indication.InformationBuffer); err != nil {
-		return NITZInfo{}, fmt.Errorf("reading MBIM NITZ notification: %w", err)
+		return NITZInfo{}, err
 	}
 	return info, nil
 }
@@ -96,11 +96,11 @@ func (c *Client) WatchNITZ(ctx context.Context) (<-chan NITZInfo, error) {
 // WatchNITZResults streams Network Identity and Time Zone notifications and
 // reports receiver or payload errors through the terminal result.
 func (c *Client) WatchNITZResults(ctx context.Context) (<-chan WatchResult[NITZInfo], error) {
-	indications, err := c.WatchIndicationResults(ctx, ServiceMSVoiceExtensions, CIDMSVoiceExtensionsNITZ)
+	indications, err := c.watchIndicationResults(ctx, ServiceMSVoiceExtensions, CIDMSVoiceExtensionsNITZ, "watching MBIM NITZ notifications")
 	if err != nil {
-		return nil, fmt.Errorf("watching MBIM NITZ notifications: %w", err)
+		return nil, err
 	}
-	return watchDecoded(ctx, indications, "watching MBIM NITZ notifications", func(data []byte) (NITZInfo, error) {
+	return watchDecoded(ctx, indications, func(data []byte) (NITZInfo, error) {
 		info := NITZInfo{MBIMExVersion: nitzVersion(c.mbimExVersion)}
 		if err := info.UnmarshalBinary(data); err != nil {
 			return NITZInfo{}, err

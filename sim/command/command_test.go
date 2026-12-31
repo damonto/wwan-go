@@ -181,6 +181,27 @@ func TestAuthenticate3GResultBinary(t *testing.T) {
 	}
 }
 
+func TestAuthenticate3GResultDecodeErrors(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		payload []byte
+		want    string
+	}{
+		{"unknown tag", []byte{0x01, 0xAA}, "unexpected tag 0x01"},
+		{"missing length", []byte{0xDB, 1, 0xAA}, "missing CK length"},
+		{"truncated value", []byte{0xDB, 1, 0xAA, 16, 0xBB}, "truncated CK: got 1, want 16"},
+		{"invalid AUTS", []byte{0xDC, 1, 0xAA}, "invalid AUTS length 1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var result Authenticate3GResult
+			err := result.UnmarshalBinary(tt.payload)
+			if want := "parsing AKA response: " + tt.want; err == nil || err.Error() != want {
+				t.Fatalf("UnmarshalBinary() error = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
 func TestFindAIDRun(t *testing.T) {
 	reader := &fakeReader{
 		listApplications: func(context.Context) ([]simcard.Application, error) {

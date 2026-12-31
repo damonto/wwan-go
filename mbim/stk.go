@@ -249,13 +249,13 @@ func (c *Client) SetSTKPAC(ctx context.Context, pacHostControl []byte) (STKPACIn
 }
 
 func (c *Client) ReadSTKPAC(ctx context.Context) (STKPAC, error) {
-	indication, err := c.NextIndication(ctx, ServiceSTK, CIDSTKPAC)
+	indication, err := c.nextIndication(ctx, indicationKey{serviceID: ServiceSTK, commandID: CIDSTKPAC})
 	if err != nil {
 		return STKPAC{}, fmt.Errorf("reading MBIM STK PAC: %w", err)
 	}
 	var pac STKPAC
 	if err := pac.UnmarshalBinary(indication.InformationBuffer); err != nil {
-		return STKPAC{}, fmt.Errorf("reading MBIM STK PAC: %w", err)
+		return STKPAC{}, err
 	}
 	return pac, nil
 }
@@ -272,11 +272,11 @@ func (c *Client) WatchSTKPAC(ctx context.Context) (<-chan STKPAC, error) {
 // WatchSTKPACResults streams STK proactive command notifications and reports
 // receiver or payload errors through the terminal result.
 func (c *Client) WatchSTKPACResults(ctx context.Context) (<-chan WatchResult[STKPAC], error) {
-	indications, err := c.WatchIndicationResults(ctx, ServiceSTK, CIDSTKPAC)
+	indications, err := c.watchIndicationResults(ctx, ServiceSTK, CIDSTKPAC, "watching MBIM STK PAC")
 	if err != nil {
-		return nil, fmt.Errorf("watching MBIM STK PAC: %w", err)
+		return nil, err
 	}
-	return watchDecoded(ctx, indications, "watching MBIM STK PAC", func(data []byte) (STKPAC, error) {
+	return watchDecoded(ctx, indications, func(data []byte) (STKPAC, error) {
 		var pac STKPAC
 		if err := pac.UnmarshalBinary(data); err != nil {
 			return STKPAC{}, err

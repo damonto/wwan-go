@@ -62,25 +62,25 @@ func baudRateOrDefault(baudRate int) int {
 func (d *Reader) Transmit(ctx context.Context, req []byte) ([]byte, error) {
 	var command CSIMCommand
 	if err := command.UnmarshalBinary(req); err != nil {
-		return nil, fmt.Errorf("transmitting APDU: %w", err)
+		return nil, err
 	}
 
 	textCommand, err := command.MarshalText()
 	if err != nil {
-		return nil, fmt.Errorf("transmitting APDU %X: %w", req, err)
+		return nil, err
 	}
 
 	text, err := d.run(ctx, string(textCommand))
 	if err != nil {
-		return nil, fmt.Errorf("transmitting APDU %X: %w", req, err)
+		return nil, fmt.Errorf("AT+CSIM: %w", err)
 	}
 
 	var response CSIMResponse
 	if err := response.UnmarshalText([]byte(text)); err != nil {
-		return nil, fmt.Errorf("transmitting APDU %X: %w", req, err)
+		return nil, err
 	}
 	if len(response) < 2 {
-		return nil, fmt.Errorf("transmitting APDU %X: invalid response status word", req)
+		return nil, errors.New("AT+CSIM: invalid response status word")
 	}
 	return append([]byte(nil), response...), nil
 }
@@ -104,7 +104,7 @@ func (d *Reader) run(ctx context.Context, command string) (string, error) {
 		if err := contextIOError(ctx, err); err != nil {
 			return "", err
 		}
-		return "", fmt.Errorf("writing AT command %q: %w", command, err)
+		return "", fmt.Errorf("write command: %w", err)
 	}
 
 	return d.readResponse(ctx, command)
@@ -142,7 +142,7 @@ func (d *Reader) readLine(ctx context.Context, command string) (string, error) {
 			if err := contextIOError(ctx, err); err != nil {
 				return "", err
 			}
-			return "", fmt.Errorf("reading AT response for %q: %w", command, err)
+			return "", fmt.Errorf("read response: %w", err)
 		}
 
 		select {

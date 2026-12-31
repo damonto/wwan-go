@@ -32,14 +32,14 @@ func (m *Modem) SetPowerState(ctx context.Context, state PowerState) error {
 
 func (m *Modem) setPowerState(ctx context.Context, b coreBackend, state PowerState) error {
 	if err := b.SetPowerState(ctx, state); err != nil {
-		return fmt.Errorf("setting modem power state: %w", err)
+		return err
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, powerStateChangeTimeout)
 	defer cancel()
 	if _, err := pollUntil(waitCtx, powerStatePollInterval, b.PowerState, func(current PowerState) bool {
 		return powerStateReached(m.Protocol(), state, current)
 	}); err != nil {
-		return fmt.Errorf("setting modem power state: waiting for state %d: %w", state, err)
+		return fmt.Errorf("waiting for modem power state %d: %w", state, err)
 	}
 	return nil
 }

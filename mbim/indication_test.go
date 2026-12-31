@@ -3,6 +3,8 @@ package mbim
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"net"
 	"strings"
 	"testing"
@@ -147,6 +149,10 @@ func TestClientWatchIndicationResultsReportsReceiverError(t *testing.T) {
 			if err != nil {
 				t.Fatalf("WatchIndicationResults() error = %v", err)
 			}
+			pacs, err := client.WatchSTKPACResults(ctx)
+			if err != nil {
+				t.Fatalf("WatchSTKPACResults() error = %v", err)
+			}
 			if err := serverConn.Close(); err != nil {
 				t.Fatalf("Close() error = %v", err)
 			}
@@ -158,6 +164,15 @@ func TestClientWatchIndicationResultsReportsReceiverError(t *testing.T) {
 				}
 			case <-ctx.Done():
 				t.Fatalf("waiting for receiver error: %v", ctx.Err())
+			}
+			select {
+			case result := <-pacs:
+				const want = "watching MBIM STK PAC: receiving MBIM message: EOF"
+				if !errors.Is(result.Err, io.EOF) || result.Err.Error() != want {
+					t.Errorf("STK PAC error = %v, want %q", result.Err, want)
+				}
+			case <-ctx.Done():
+				t.Fatalf("waiting for STK PAC receiver error: %v", ctx.Err())
 			}
 		})
 	}
@@ -216,8 +231,8 @@ func TestClientWatchSTKPACResultsReportsDecodeError(t *testing.T) {
 			}
 			select {
 			case result := <-results:
-				if result.Err == nil || !strings.Contains(result.Err.Error(), "payload is truncated") {
-					t.Fatalf("result error = %v, want truncated payload", result.Err)
+				if want := "parsing MBIM STK PAC: payload is truncated"; result.Err == nil || result.Err.Error() != want {
+					t.Fatalf("result error = %v, want %q", result.Err, want)
 				}
 			case <-ctx.Done():
 				t.Fatalf("waiting for STK PAC decode error: %v", ctx.Err())

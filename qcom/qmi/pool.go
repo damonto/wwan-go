@@ -97,11 +97,10 @@ func (p *directPool) acquire(ctx context.Context, device string, dialer Dialer) 
 			close(entry.opening)
 			close(entry.closed)
 			p.mu.Unlock()
-			initErr := fmt.Errorf("initialize direct QMI transport: %w", err)
 			if closeErr != nil {
-				return nil, errors.Join(initErr, fmt.Errorf("close direct QMI transport: %w", closeErr))
+				return nil, errors.Join(err, fmt.Errorf("close direct QMI transport: %w", closeErr))
 			}
-			return nil, initErr
+			return nil, err
 		}
 		p.mu.Lock()
 		entry.core = core

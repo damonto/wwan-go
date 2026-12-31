@@ -96,8 +96,8 @@ func TestWatchRegistrationFailure(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tr := &watchTransport{fakeTransport: fakeTransport{t: t, calls: tt.calls}}
 			c := &Client{transport: tr, clientIDs: map[ServiceType]uint8{nas.Service: 5}}
-			if _, err := c.NASWatchSignalInfo(t.Context()); !errors.Is(err, tt.want) {
-				t.Fatal(err)
+			if _, err := c.NASWatchSignalInfo(t.Context()); !errors.Is(err, tt.want) || err.Error() != tt.want.Error() {
+				t.Fatalf("NASWatchSignalInfo() error = %v, want %v", err, tt.want)
 			}
 			if tr.callCount() != len(tt.calls) {
 				t.Fatalf("got %d requests", tr.callCount())

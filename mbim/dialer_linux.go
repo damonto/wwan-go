@@ -5,7 +5,6 @@ package mbim
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"strings"
 
@@ -41,7 +40,7 @@ func (d DirectDialer) Dial(ctx context.Context) (Conn, error) {
 
 	conn, err := cdcwdm.Open(device)
 	if err != nil {
-		return nil, fmt.Errorf("opening MBIM device: %w", err)
+		return nil, err
 	}
 	return conn, nil
 }

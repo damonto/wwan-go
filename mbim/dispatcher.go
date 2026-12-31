@@ -584,9 +584,14 @@ func (c *Client) WatchIndicationResults(
 	serviceID [16]byte,
 	commandID uint32,
 ) (<-chan WatchResult[Indication], error) {
+	operation := fmt.Sprintf("watching MBIM indications for service %x CID %d", serviceID, commandID)
+	return c.watchIndicationResults(ctx, serviceID, commandID, operation)
+}
+
+func (c *Client) watchIndicationResults(ctx context.Context, serviceID [16]byte, commandID uint32, operation string) (<-chan WatchResult[Indication], error) {
 	indications, unsubscribe, err := c.subscribeIndication(indicationKey{serviceID: serviceID, commandID: commandID})
 	if err != nil {
-		return nil, fmt.Errorf("watching MBIM indications for service %x CID %d: %w", serviceID, commandID, err)
+		return nil, fmt.Errorf("%s: %w", operation, err)
 	}
 
 	out := make(chan WatchResult[Indication], maxQueuedIndications)
@@ -603,12 +608,7 @@ func (c *Client) WatchIndicationResults(
 					return
 				}
 				if result.Err != nil {
-					result.Err = fmt.Errorf(
-						"watching MBIM indications for service %x CID %d: %w",
-						serviceID,
-						commandID,
-						result.Err,
-					)
+					result.Err = fmt.Errorf("%s: %w", operation, result.Err)
 				}
 				select {
 				case out <- result:
@@ -846,7 +846,6 @@ func watchValues[T any](ctx context.Context, results <-chan WatchResult[T]) <-ch
 func watchDecoded[T any](
 	ctx context.Context,
 	indications <-chan WatchResult[Indication],
-	operation string,
 	decode func([]byte) (T, error),
 ) <-chan WatchResult[T] {
 	out := make(chan WatchResult[T], maxQueuedIndications)
@@ -862,12 +861,9 @@ func watchDecoded[T any](
 				}
 				var result WatchResult[T]
 				if indication.Err != nil {
-					result.Err = fmt.Errorf("%s: %w", operation, indication.Err)
+					result.Err = indication.Err
 				} else {
 					result.Value, result.Err = decode(indication.Value.InformationBuffer)
-					if result.Err != nil {
-						result.Err = fmt.Errorf("%s: %w", operation, result.Err)
-					}
 				}
 				select {
 				case out <- result:

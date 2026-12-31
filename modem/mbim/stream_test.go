@@ -194,8 +194,8 @@ func TestWatchSignalIndications(t *testing.T) {
 		t.Fatalf("updated signal = %+v, want full signal", got)
 	}
 	emit(data[:4])
-	if got := next(); got.Err == nil {
-		t.Fatal("truncated signal indication did not report an error")
+	if got, want := next(), "parsing MBIM signal state: payload is truncated"; got.Err == nil || got.Err.Error() != want {
+		t.Fatalf("truncated signal error = %v, want %q", got.Err, want)
 	}
 	select {
 	case _, ok := <-stream:

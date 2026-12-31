@@ -151,7 +151,7 @@ func (m *Manager) ensureListenerLocked(kind contract.PortType) error {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("listen on %s: %w", addr, err)
+		return err
 	}
 	m.listeners[kind] = ln
 	m.wg.Add(1)

@@ -3,11 +3,36 @@ package qcom
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/damonto/wwan-go/qcom/idl/uim"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
+
+func TestSlotPollDeadlineCause(t *testing.T) {
+	for _, duringCheck := range []bool{true, false} {
+		t.Run(fmt.Sprintf("deadline during check=%t", duringCheck), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+				defer cancel()
+				cause := fmt.Errorf("slot status: %w", context.DeadlineExceeded)
+				err := pollSlotActivation(ctx, "waiting for card readiness", func(ctx context.Context) (bool, error) {
+					if duringCheck {
+						<-ctx.Done()
+					}
+					return false, cause
+				})
+				if !errors.Is(err, cause) || err.Error() != "waiting for card readiness: slot status: context deadline exceeded" {
+					t.Fatalf("pollSlotActivation() error = %v, want one wrapped slot status deadline", err)
+				}
+			})
+		})
+	}
+}
 
 func TestClientSlotPrimitives(t *testing.T) {
 	transport := &fakeTransport{
