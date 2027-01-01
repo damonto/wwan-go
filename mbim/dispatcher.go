@@ -8,15 +8,11 @@ import (
 	"time"
 )
 
-const (
-	maxQueuedIndications = 32
-	fragmentTimeout      = time.Second
-)
+const fragmentTimeout = time.Second
 
 var (
 	errClientClosed      = errors.New("MBIM client is closed")
 	errClientLeaseClosed = errors.New("MBIM client lease is closed")
-	errReceiverStopped   = errors.New("MBIM receiver stopped")
 )
 
 type responseWaiter struct {
@@ -26,11 +22,6 @@ type responseWaiter struct {
 	expectCommand bool
 	ch            chan responseResult
 	owner         *clientLease
-}
-
-type indicationWaiter struct {
-	ch    chan WatchResult[Indication]
-	owner *clientLease
 }
 
 type responseResult struct {
@@ -43,13 +34,6 @@ type frameResult struct {
 	err  error
 }
 
-// WatchResult is a value or the terminal error from a notification stream.
-// A result with a non-nil Err is always the last result sent by the stream.
-type WatchResult[T any] struct {
-	Value T
-	Err   error
-}
-
 type fragmentKey struct {
 	messageType   MessageType
 	transactionID uint32
@@ -60,11 +44,6 @@ type incomingFragmentCollection struct {
 	deadline  time.Time
 }
 
-type indicationKey struct {
-	serviceID [16]byte
-	commandID uint32
-}
-
 func (c *Client) startReceiver() error {
 	c.ensureState()
 	c.mu.Lock()
@@ -72,14 +51,21 @@ func (c *Client) startReceiver() error {
 	return c.ensureReceiverLocked(false)
 }
 
-func (c *Client) ensureReceiverLocked(allowClosing bool) error {
-	switch {
-	case c.lease != nil && c.lease.closed.Load():
+func (c *Client) checkOpenLocked(allowClosing bool) error {
+	if c.lease != nil && c.lease.closed.Load() {
 		return errClientLeaseClosed
-	case c.closed:
+	}
+	if c.closed || (c.closing && !allowClosing) {
 		return errClientClosed
-	case c.closing && !allowClosing:
-		return errClientClosed
+	}
+	return nil
+}
+
+func (c *Client) ensureReceiverLocked(allowClosing bool) error {
+	if err := c.checkOpenLocked(allowClosing); err != nil {
+		return err
+	}
+	switch {
 	case c.receiverErr != nil:
 		return c.receiverErr
 	case c.receiverStarted:
@@ -92,13 +78,13 @@ func (c *Client) ensureReceiverLocked(allowClosing bool) error {
 		c.pending = make(map[uint32]*responseWaiter)
 	}
 	if c.subs == nil {
-		c.subs = make(map[indicationKey]map[chan WatchResult[Indication]]*clientLease)
+		c.subs = make(map[indicationKey]map[*indicationSubscription]struct{})
 	}
 	if c.waiters == nil {
 		c.waiters = make(map[indicationKey][]*indicationWaiter)
 	}
 	if c.indications == nil {
-		c.indications = make(map[indicationKey][]Indication)
+		c.indications = make(map[indicationKey][]WatchResult[Indication])
 	}
 	c.receiverStarted = true
 	go c.receive()
@@ -139,21 +125,17 @@ func (c *Client) sendOneWay(ctx context.Context, request *Request) error {
 	defer c.writeMu.Unlock()
 
 	c.mu.Lock()
-	switch {
-	case c.lease != nil && c.lease.closed.Load():
-		c.mu.Unlock()
-		return errClientLeaseClosed
-	case c.closed || c.closing:
-		c.mu.Unlock()
-		return errClientClosed
-	case c.conn == nil:
-		c.mu.Unlock()
-		return errors.New("MBIM client connection is nil")
-	}
+	err := c.checkOpenLocked(false)
 	conn := c.conn
 	c.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if conn == nil {
+		return errors.New("MBIM client connection is nil")
+	}
 
-	_, err := request.writeConn(ctx, conn)
+	_, err = request.writeConn(ctx, conn)
 	return err
 }
 
@@ -473,7 +455,7 @@ func (c *Client) stopReceiver(err error) {
 	pending := c.pending
 	c.pending = make(map[uint32]*responseWaiter)
 	subs := c.subs
-	c.subs = make(map[indicationKey]map[chan WatchResult[Indication]]*clientLease)
+	c.subs = make(map[indicationKey]map[*indicationSubscription]struct{})
 	waiters := c.waiters
 	c.waiters = make(map[indicationKey][]*indicationWaiter)
 	c.receiverStarted = false
@@ -483,18 +465,13 @@ func (c *Client) stopReceiver(err error) {
 		waiter.ch <- responseResult{err: err}
 	}
 	for _, set := range subs {
-		for ch := range set {
-			deliverWatchResult(ch, WatchResult[Indication]{Err: err})
-			close(ch)
+		for sub := range set {
+			sub.finish(err)
 		}
 	}
 	for _, set := range waiters {
 		for _, waiter := range set {
-			select {
-			case waiter.ch <- WatchResult[Indication]{Err: err}:
-			default:
-			}
-			close(waiter.ch)
+			waiter.ch <- WatchResult[Indication]{Err: err}
 		}
 	}
 }
@@ -514,14 +491,14 @@ func (c *Client) closeLease() {
 		pending = append(pending, waiter)
 		delete(c.pending, transactionID)
 	}
-	var subscriptions []chan WatchResult[Indication]
+	var subscriptions []*indicationSubscription
 	for key, set := range c.subs {
-		for ch, owner := range set {
-			if owner != c.lease {
+		for sub := range set {
+			if sub.owner != c.lease {
 				continue
 			}
-			subscriptions = append(subscriptions, ch)
-			delete(set, ch)
+			subscriptions = append(subscriptions, sub)
+			delete(set, sub)
 		}
 		if len(set) == 0 {
 			delete(c.subs, key)
@@ -548,338 +525,10 @@ func (c *Client) closeLease() {
 	for _, waiter := range pending {
 		waiter.ch <- responseResult{err: errClientLeaseClosed}
 	}
-	for _, ch := range subscriptions {
-		deliverWatchResult(ch, WatchResult[Indication]{Err: errClientLeaseClosed})
+	for _, sub := range subscriptions {
+		sub.finish(errClientLeaseClosed)
 	}
 	for _, waiter := range waiters {
 		waiter.ch <- WatchResult[Indication]{Err: errClientLeaseClosed}
 	}
-}
-
-// NextIndication waits for the next unsolicited indication matching serviceID
-// and commandID. Indications received before the call remain queued and are
-// returned in arrival order.
-func (c *Client) NextIndication(ctx context.Context, serviceID [16]byte, commandID uint32) (Indication, error) {
-	indication, err := c.nextIndication(ctx, indicationKey{serviceID: serviceID, commandID: commandID})
-	if err != nil {
-		return Indication{}, fmt.Errorf("reading MBIM indication for service %x CID %d: %w", serviceID, commandID, err)
-	}
-	return indication, nil
-}
-
-// WatchIndications streams unsolicited indications matching serviceID and
-// commandID until ctx is done or the MBIM receiver stops.
-func (c *Client) WatchIndications(ctx context.Context, serviceID [16]byte, commandID uint32) (<-chan Indication, error) {
-	results, err := c.WatchIndicationResults(ctx, serviceID, commandID)
-	if err != nil {
-		return nil, err
-	}
-	return watchValues(ctx, results), nil
-}
-
-// WatchIndicationResults streams unsolicited indications and reports receiver
-// failures through the terminal result.
-func (c *Client) WatchIndicationResults(
-	ctx context.Context,
-	serviceID [16]byte,
-	commandID uint32,
-) (<-chan WatchResult[Indication], error) {
-	operation := fmt.Sprintf("watching MBIM indications for service %x CID %d", serviceID, commandID)
-	return c.watchIndicationResults(ctx, serviceID, commandID, operation)
-}
-
-func (c *Client) watchIndicationResults(ctx context.Context, serviceID [16]byte, commandID uint32, operation string) (<-chan WatchResult[Indication], error) {
-	indications, unsubscribe, err := c.subscribeIndication(indicationKey{serviceID: serviceID, commandID: commandID})
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", operation, err)
-	}
-
-	out := make(chan WatchResult[Indication], maxQueuedIndications)
-	go func() {
-		defer close(out)
-		defer unsubscribe()
-
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case result, ok := <-indications:
-				if !ok {
-					return
-				}
-				if result.Err != nil {
-					result.Err = fmt.Errorf("%s: %w", operation, result.Err)
-				}
-				select {
-				case out <- result:
-				case <-ctx.Done():
-					return
-				}
-				if result.Err != nil {
-					return
-				}
-			}
-		}
-	}()
-	return out, nil
-}
-
-func (c *Client) nextIndication(ctx context.Context, key indicationKey) (Indication, error) {
-	c.ensureState()
-	c.mu.Lock()
-	if c.lease != nil && c.lease.closed.Load() {
-		c.mu.Unlock()
-		return Indication{}, errClientLeaseClosed
-	}
-	if c.closed || c.closing {
-		c.mu.Unlock()
-		return Indication{}, errClientClosed
-	}
-
-	queue := c.indications[key]
-	if len(queue) > 0 {
-		indication := cloneIndication(queue[0])
-		if len(queue) == 1 {
-			delete(c.indications, key)
-		} else {
-			c.indications[key] = queue[1:]
-		}
-		c.mu.Unlock()
-		return indication, nil
-	}
-	if c.receiverErr != nil {
-		err := c.receiverErr
-		c.mu.Unlock()
-		return Indication{}, err
-	}
-	if err := c.ensureReceiverLocked(false); err != nil {
-		c.mu.Unlock()
-		return Indication{}, err
-	}
-
-	ch := make(chan WatchResult[Indication], 1)
-	c.waiters[key] = append(c.waiters[key], &indicationWaiter{ch: ch, owner: c.lease})
-	c.mu.Unlock()
-
-	select {
-	case <-ctx.Done():
-		if result, ok := c.cancelIndicationWaiter(key, ch); ok {
-			if result.Err != nil {
-				return Indication{}, result.Err
-			}
-			return result.Value, nil
-		}
-		return Indication{}, ctx.Err()
-	case result, ok := <-ch:
-		if !ok {
-			return Indication{}, errReceiverStopped
-		}
-		if result.Err != nil {
-			return Indication{}, result.Err
-		}
-		return result.Value, nil
-	}
-}
-
-func (c *Client) subscribeIndication(key indicationKey) (<-chan WatchResult[Indication], func(), error) {
-	c.ensureState()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.lease != nil && c.lease.closed.Load() {
-		return nil, nil, errClientLeaseClosed
-	}
-	if c.closed || c.closing {
-		return nil, nil, errClientClosed
-	}
-
-	queued := c.indications[key]
-	if c.receiverErr != nil {
-		if len(queued) == 0 {
-			return nil, nil, c.receiverErr
-		}
-		ch := make(chan WatchResult[Indication], len(queued)+1)
-		for _, indication := range queued {
-			ch <- WatchResult[Indication]{Value: cloneIndication(indication)}
-		}
-		ch <- WatchResult[Indication]{Err: c.receiverErr}
-		close(ch)
-		delete(c.indications, key)
-		return ch, func() {}, nil
-	}
-
-	if err := c.ensureReceiverLocked(false); err != nil {
-		return nil, nil, err
-	}
-
-	ch := make(chan WatchResult[Indication], maxQueuedIndications)
-	if c.subs[key] == nil {
-		c.subs[key] = make(map[chan WatchResult[Indication]]*clientLease)
-	}
-	c.subs[key][ch] = c.lease
-	for _, indication := range queued {
-		ch <- WatchResult[Indication]{Value: cloneIndication(indication)}
-	}
-	delete(c.indications, key)
-	return ch, func() { c.unsubscribeIndication(key, ch) }, nil
-}
-
-func (c *Client) unsubscribeIndication(key indicationKey, ch chan WatchResult[Indication]) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	subs := c.subs[key]
-	if subs == nil {
-		return
-	}
-	delete(subs, ch)
-	if len(subs) == 0 {
-		delete(c.subs, key)
-	}
-}
-
-func (c *Client) cancelIndicationWaiter(
-	key indicationKey,
-	ch chan WatchResult[Indication],
-) (WatchResult[Indication], bool) {
-	c.mu.Lock()
-	waiters := c.waiters[key]
-	for i, waiter := range waiters {
-		if waiter.ch != ch {
-			continue
-		}
-		waiters = append(waiters[:i], waiters[i+1:]...)
-		if len(waiters) == 0 {
-			delete(c.waiters, key)
-		} else {
-			c.waiters[key] = waiters
-		}
-		c.mu.Unlock()
-		return WatchResult[Indication]{}, false
-	}
-	c.mu.Unlock()
-
-	select {
-	case result, ok := <-ch:
-		if ok {
-			return result, true
-		}
-	default:
-	}
-	return WatchResult[Indication]{}, false
-}
-
-func (c *Client) publishIndication(indication Indication) {
-	key := indicationKey{serviceID: indication.ServiceID, commandID: indication.CommandID}
-
-	c.mu.Lock()
-	subs := c.subs[key]
-	waiters := c.waiters[key]
-	var waiter *indicationWaiter
-	if len(waiters) > 0 {
-		waiter = waiters[0]
-		if len(waiters) == 1 {
-			delete(c.waiters, key)
-		} else {
-			c.waiters[key] = waiters[1:]
-		}
-	}
-	if len(subs) == 0 && waiter == nil {
-		c.queueIndicationLocked(key, indication)
-		c.mu.Unlock()
-		return
-	}
-	for ch := range subs {
-		deliverWatchResult(ch, WatchResult[Indication]{Value: cloneIndication(indication)})
-	}
-	if waiter != nil {
-		waiter.ch <- WatchResult[Indication]{Value: cloneIndication(indication)}
-	}
-	c.mu.Unlock()
-}
-
-func (c *Client) queueIndicationLocked(key indicationKey, indication Indication) {
-	queue := append(c.indications[key], cloneIndication(indication))
-	if len(queue) > maxQueuedIndications {
-		queue = queue[len(queue)-maxQueuedIndications:]
-	}
-	c.indications[key] = queue
-}
-
-func deliverWatchResult[T any](ch chan WatchResult[T], result WatchResult[T]) {
-	select {
-	case ch <- result:
-		return
-	default:
-	}
-	select {
-	case <-ch:
-	default:
-	}
-	select {
-	case ch <- result:
-	default:
-	}
-}
-
-func watchValues[T any](ctx context.Context, results <-chan WatchResult[T]) <-chan T {
-	out := make(chan T, maxQueuedIndications)
-	go func() {
-		defer close(out)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case result, ok := <-results:
-				if !ok || result.Err != nil {
-					return
-				}
-				select {
-				case out <- result.Value:
-				case <-ctx.Done():
-					return
-				}
-			}
-		}
-	}()
-	return out
-}
-
-func watchDecoded[T any](
-	ctx context.Context,
-	indications <-chan WatchResult[Indication],
-	decode func([]byte) (T, error),
-) <-chan WatchResult[T] {
-	out := make(chan WatchResult[T], maxQueuedIndications)
-	go func() {
-		defer close(out)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case indication, ok := <-indications:
-				if !ok {
-					return
-				}
-				var result WatchResult[T]
-				if indication.Err != nil {
-					result.Err = indication.Err
-				} else {
-					result.Value, result.Err = decode(indication.Value.InformationBuffer)
-				}
-				select {
-				case out <- result:
-				case <-ctx.Done():
-					return
-				}
-				if result.Err != nil {
-					return
-				}
-			}
-		}
-	}()
-	return out
-}
-
-func cloneIndication(indication Indication) Indication {
-	indication.InformationBuffer = append([]byte(nil), indication.InformationBuffer...)
-	return indication
 }

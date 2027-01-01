@@ -3,6 +3,8 @@ package mbim
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"testing/synctest"
@@ -29,7 +31,7 @@ func (c *staleSessionClient) QueryConnect(_ context.Context, sessionID mbimproto
 	if value, ok := c.contexts[id]; ok {
 		contextType = value
 	}
-	return mbimproto.ConnectInfo{ActivationState: c.states[id], ContextType: contextType}, c.queryErrors[id]
+	return mbimproto.ConnectInfo{SessionID: sessionID, ActivationState: c.states[id], ContextType: contextType}, c.queryErrors[id]
 }
 
 func (c *staleSessionClient) SetConnect(_ context.Context, cfg mbimproto.ConnectConfig) (mbimproto.ConnectInfo, error) {
@@ -43,7 +45,7 @@ func (c *staleSessionClient) SetConnect(_ context.Context, cfg mbimproto.Connect
 }
 
 func TestSessionAllocation(t *testing.T) {
-	backend := New(nil, "/dev/test")
+	backend := New(nil, "")
 	client := &staleSessionClient{maximum: 3}
 	first, err := backend.reserveSession(t.Context(), client, nil, internetSession)
 	if err != nil || first != 0 {
@@ -64,24 +66,24 @@ func TestSessionAllocation(t *testing.T) {
 	}
 }
 
-func TestSessionAllocationDisconnectError(t *testing.T) {
-	b := New(nil, "/dev/test")
+func TestRecoveryDisconnectError(t *testing.T) {
+	b := New(nil, "")
 	client := &staleSessionClient{
 		maximum:       4,
 		states:        map[uint32]mbimproto.ActivationState{3: mbimproto.ActivationStateActivated},
 		disconnectErr: context.DeadlineExceeded,
 	}
-	_, err := b.reserveSession(t.Context(), client, nil, internetSession)
+	err := b.recoverInternetSession(t.Context(), client, 3)
 	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("reserveSession() error = %v, want deadline exceeded", err)
+		t.Fatalf("recoverInternetSession() error = %v, want deadline exceeded", err)
 	}
 	if want := "disconnecting Internet session 3: context deadline exceeded"; err.Error() != want {
-		t.Errorf("reserveSession() error = %q, want %q", err, want)
+		t.Errorf("recoverInternetSession() error = %q, want %q", err, want)
 	}
 }
 
-func TestExplicitInternetIDLimitsFirstConnectionCleanup(t *testing.T) {
-	backend := New(nil, "/dev/test")
+func TestExplicitInternetSessionRecovery(t *testing.T) {
+	backend := New(nil, "")
 	client := &staleSessionClient{
 		maximum: 3,
 		states: map[uint32]mbimproto.ActivationState{
@@ -90,6 +92,12 @@ func TestExplicitInternetIDLimitsFirstConnectionCleanup(t *testing.T) {
 		},
 	}
 	requested := uint32(0)
+	if _, err := backend.reserveSession(t.Context(), client, &requested, internetSession); err == nil {
+		t.Fatal("reserved an active session")
+	}
+	if err := backend.recoverInternetSession(t.Context(), client, requested); err != nil {
+		t.Fatal(err)
+	}
 	id, err := backend.reserveSession(t.Context(), client, &requested, internetSession)
 	if err != nil || id != 0 {
 		t.Fatalf("reserve = (%d, %v), want (0, nil)", id, err)
@@ -99,74 +107,70 @@ func TestExplicitInternetIDLimitsFirstConnectionCleanup(t *testing.T) {
 	}
 }
 
-func TestCleanupStaleSessions(t *testing.T) {
-	tests := []struct {
-		name             string
-		client           *staleSessionClient
-		wantDisconnected []uint32
-		wantErr          bool
-	}{
-		{
-			name: "disconnects only confirmed active sessions",
-			client: &staleSessionClient{states: map[uint32]mbimproto.ActivationState{
-				0: mbimproto.ActivationStateActivated,
-				1: mbimproto.ActivationStateDeactivated,
-				2: mbimproto.ActivationStateActivating,
-				3: mbimproto.ActivationStateDeactivating,
-			}},
-			wantDisconnected: []uint32{0, 2, 3},
-		},
-		{
-			name: "preserves IMS and other active contexts",
-			client: &staleSessionClient{
-				states: map[uint32]mbimproto.ActivationState{
-					0: mbimproto.ActivationStateActivated,
-					1: mbimproto.ActivationStateActivated,
-					2: mbimproto.ActivationStateActivating,
-				},
-				contexts: map[uint32]mbimproto.ContextType{
-					1: mbimproto.ContextTypeIMS,
-					2: mbimproto.ContextTypeNone,
-				},
-			},
-			wantDisconnected: []uint32{0},
-		},
-		{
-			name: "ignores context not activated",
-			client: &staleSessionClient{
-				states:      map[uint32]mbimproto.ActivationState{},
-				queryErrors: map[uint32]error{0: mbimproto.StatusContextNotActivated},
-			},
-		},
-		{
-			name: "returns query error",
-			client: &staleSessionClient{
-				states:      map[uint32]mbimproto.ActivationState{},
-				queryErrors: map[uint32]error{0: errors.New("transport stopped")},
-			},
-			wantErr: true,
-		},
-		{
-			name: "returns disconnect error",
-			client: &staleSessionClient{
-				states:        map[uint32]mbimproto.ActivationState{0: mbimproto.ActivationStateActivated},
-				disconnectErr: errors.New("disconnect rejected"),
-			},
-			wantDisconnected: []uint32{0},
-			wantErr:          true,
-		},
+func TestSharedSessionOwnership(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	device := filepath.Join(root, "control")
+	if err := os.WriteFile(device, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
+	if err := os.Symlink("control", "alias"); err != nil {
+		t.Fatal(err)
+	}
+	first, second := New(nil, device), New(nil, "alias")
+	t.Cleanup(func() {
+		first.Close()
+		second.Close()
+	})
+	client := &staleSessionClient{maximum: 2, states: make(map[uint32]mbimproto.ActivationState)}
+	ctx := t.Context()
+	id, err := first.reserveSession(ctx, client, nil, internetSession)
+	if err != nil || id != 0 {
+		t.Fatalf("first reservation = %d, %v", id, err)
+	}
+	second.releaseSession(id)
+	if err := second.recoverInternetSession(ctx, client, id); err == nil {
+		t.Fatal("recovery accepted a locally reserved ID")
+	}
+	next, err := second.reserveSession(ctx, client, nil, internetSession)
+	if err != nil || next != 1 {
+		t.Fatalf("second reservation before activation = %d, %v", next, err)
+	}
+	second.releaseSession(next)
+	client.states[id] = mbimproto.ActivationStateActivated
+	next, err = second.reserveSession(ctx, client, nil, internetSession)
+	if err != nil || next != 1 || len(client.disconnected) != 0 {
+		t.Fatalf("second reservation after activation = %d, %v, disconnected %v", next, err, client.disconnected)
+	}
+	first.releaseSession(id)
+	client.contexts = map[uint32]mbimproto.ContextType{id: mbimproto.ContextTypeIMS}
+	if err := second.recoverInternetSession(ctx, client, id); err == nil || len(client.disconnected) != 0 {
+		t.Fatalf("recovering IMS returned %v, disconnected %v", err, client.disconnected)
+	}
+	second.releaseSession(next)
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := cleanupStaleInternetSessions(t.Context(), tt.client, 0, 4, nil)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("cleanupStaleInternetSessions() error = %v, wantErr %t", err, tt.wantErr)
-			}
-			if !reflect.DeepEqual(tt.client.disconnected, tt.wantDisconnected) {
-				t.Fatalf("disconnected sessions = %v, want %v", tt.client.disconnected, tt.wantDisconnected)
-			}
-		})
+func TestRecoveryPreservesFormerIMS(t *testing.T) {
+	device := t.TempDir()
+	owner, other := New(nil, device), New(nil, device)
+	defer owner.Close()
+	defer other.Close()
+	client := &staleSessionClient{maximum: 2, states: make(map[uint32]mbimproto.ActivationState)}
+	ims, err := owner.openIMSPDN(t.Context(), client, func(_ context.Context, cfg mbimproto.IMSPDNConfig) (imsPDN, error) {
+		client.states[uint32(cfg.SessionID)] = mbimproto.ActivationStateActivated
+		return &testIMSPDN{id: cfg.SessionID, close: func() error { return context.DeadlineExceeded }}, nil
+	}, mbimproto.IMSPDNConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Close(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("closing IMS owner = %v", err)
+	}
+	if err := ims.Close(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("closing already released IMS = %v", err)
+	}
+	if err := other.recoverInternetSession(t.Context(), client, uint32(ims.Info().SessionID)); err == nil || len(client.disconnected) != 0 {
+		t.Fatalf("recovering active former IMS = %v, disconnected %v", err, client.disconnected)
 	}
 }
 
@@ -183,9 +187,9 @@ func (c *blockedSessionClient) DeviceCaps(ctx context.Context) (mbimproto.Device
 
 func TestSessionReservationDoesNotBlockRelease(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := New(nil, "/dev/test")
+		b := New(nil, "")
 		client := &blockedSessionClient{started: make(chan struct{})}
-		b.slots = map[uint32]sessionSlot{0: sessionReserved}
+		b.allocation.slots[0] = sessionSlot{owner: b, kind: internetSession}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		pending := make(chan error, 1)
@@ -195,7 +199,7 @@ func TestSessionReservationDoesNotBlockRelease(t *testing.T) {
 		}()
 		<-client.started
 		b.releaseSession(0)
-		if len(b.slots) != 0 {
+		if len(b.allocation.slots) != 0 {
 			t.Fatal("release retained the slot")
 		}
 

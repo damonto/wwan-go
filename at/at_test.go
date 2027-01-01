@@ -15,6 +15,8 @@ import (
 )
 
 var (
+	_ encoding.TextMarshaler     = responseOK
+	_ encoding.TextUnmarshaler   = (*responseLineKind)(nil)
 	_ encoding.BinaryMarshaler   = CSIMCommand(nil)
 	_ encoding.BinaryUnmarshaler = (*CSIMCommand)(nil)
 	_ encoding.TextMarshaler     = CSIMCommand(nil)
@@ -29,6 +31,45 @@ var (
 	_ fmt.Stringer               = CSIMResponse(nil)
 	_ fmt.Stringer               = csimData(nil)
 )
+
+func TestResponseLineKindText(t *testing.T) {
+	for _, tt := range []struct {
+		label string
+		kind  responseLineKind
+	}{
+		{"OK", responseOK},
+		{"ERROR", responseError},
+		{"+CSIM", responseCSIM},
+		{"+CME ERROR", responseCMEError},
+		{"+CMS ERROR", responseCMSError},
+	} {
+		t.Run(tt.label, func(t *testing.T) {
+			encoded, err := tt.kind.MarshalText()
+			if err != nil || string(encoded) != tt.label {
+				t.Fatalf("MarshalText() = %q, %v, want %q", encoded, err, tt.label)
+			}
+			for _, input := range [][]byte{encoded, bytes.ToLower(encoded)} {
+				var decoded responseLineKind
+				if err := decoded.UnmarshalText(input); err != nil || decoded != tt.kind {
+					t.Fatalf("UnmarshalText(%q) = %d, %v, want %d", input, decoded, err, tt.kind)
+				}
+			}
+		})
+	}
+	t.Run("unknown labels", func(t *testing.T) {
+		for _, label := range []string{"", "+CIND", "OK:", "+CSIM: 4,9000"} {
+			kind := responseOK
+			if err := kind.UnmarshalText([]byte(label)); err == nil || kind != responseOK {
+				t.Errorf("UnmarshalText(%q) = %d, %v, want unchanged kind and an error", label, kind, err)
+			}
+		}
+		for _, kind := range []responseLineKind{responseOther, 255} {
+			if text, err := kind.MarshalText(); err == nil {
+				t.Errorf("MarshalText(%d) = %q, want an error", kind, text)
+			}
+		}
+	})
+}
 
 type scriptPort struct {
 	readData string
@@ -411,18 +452,14 @@ func TestRunReturnsContextWhenWriteUnblocksAfterCancel(t *testing.T) {
 }
 
 func TestRunReturnsStructuredATErrors(t *testing.T) {
-	port := &scriptPort{readData: "AT+CSIM=2,\"00\"\r\n+CME ERROR: 42\r\n"}
-	reader := &Reader{
-		port:   port,
-		reader: bufio.NewReader(port),
-	}
-
-	_, err := reader.run(context.Background(), `AT+CSIM=2,"00"`)
-	if err == nil {
-		t.Fatal("run() error = nil, want error")
-	}
-	if err.Error() != "+CME ERROR: 42" {
-		t.Fatalf("run() error = %q, want %q", err.Error(), "+CME ERROR: 42")
+	for _, line := range []string{"ERROR", "+CME ERROR: 42", "+cMs ErRoR: 500"} {
+		t.Run(line, func(t *testing.T) {
+			reader := newReader(&scriptPort{readData: line + "\r\n"})
+			_, err := reader.run(t.Context(), `AT+CSIM=2,"00"`)
+			if err == nil || err.Error() != line {
+				t.Fatalf("run() error = %v, want %q", err, line)
+			}
+		})
 	}
 }
 
@@ -483,6 +520,16 @@ func TestTransmitWaitsForCSIMResponse(t *testing.T) {
 		{
 			name:     "stale result before CSIM",
 			response: "+CIND: 0,4,1,1,1,1,1,0\r\nOK\r\nAT+CSIM=2,\"00\"\r\n+CSIM: 4,\"9000\"\r\nOK\r\n",
+			want:     []byte{0x90, 0x00},
+		},
+		{
+			name:     "mixed case result",
+			response: "+cSiM: 4,\"9000\"\r\noK\r\n",
+			want:     []byte{0x90, 0x00},
+		},
+		{
+			name:     "ignore labels with incorrect delimiters",
+			response: "ERROR: ignored\r\n+CME ERROR\r\n+CSIM\r\nOK\r\n+CSIM: 4,\"9000\"\r\nOK\r\n",
 			want:     []byte{0x90, 0x00},
 		},
 	}

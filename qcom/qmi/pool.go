@@ -4,11 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/damonto/wwan-go/internal/devicepath"
 	"github.com/damonto/wwan-go/qcom"
 	"github.com/damonto/wwan-go/qcom/idl/ctl"
 )
@@ -32,7 +31,7 @@ type directEntry struct {
 var directTransports directPool
 
 func (p *directPool) acquire(ctx context.Context, device string, dialer Dialer) (*Transport, error) {
-	key := directDeviceKey(device)
+	key := devicepath.Key(device)
 	for {
 		p.mu.Lock()
 		if entry := p.entries[key]; entry != nil {
@@ -171,13 +170,4 @@ func directCoreAvailable(core *transportCore) bool {
 	core.mu.Lock()
 	defer core.mu.Unlock()
 	return !core.closed && core.terminalErr == nil
-}
-
-func directDeviceKey(device string) string {
-	device = filepath.Clean(strings.TrimSpace(device))
-	resolved, err := filepath.EvalSymlinks(device)
-	if err == nil {
-		return resolved
-	}
-	return device
 }

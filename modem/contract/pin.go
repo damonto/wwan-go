@@ -1,18 +1,44 @@
 package contract
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/damonto/wwan-go/internal/enumtext"
+)
 
 // SIMLock identifies the credential currently required by the active SIM.
-type SIMLock string
+// Its zero value indicates an unknown lock state.
+type SIMLock uint8
 
 const (
-	SIMLockUnknown SIMLock = "unknown"
-	SIMLockNone    SIMLock = "none"
-	SIMLockPIN     SIMLock = "pin"
-	SIMLockPUK     SIMLock = "puk"
-	SIMLockBlocked SIMLock = "permanently_blocked"
-	SIMLockOther   SIMLock = "other"
+	SIMLockUnknown SIMLock = iota
+	SIMLockNone
+	SIMLockPIN
+	SIMLockPUK
+	SIMLockBlocked
+	SIMLockOther
 )
+
+var simLockLabels = enumtext.New(map[SIMLock]string{
+	SIMLockUnknown: "unknown",
+	SIMLockNone:    "none",
+	SIMLockPIN:     "pin",
+	SIMLockPUK:     "puk",
+	SIMLockBlocked: "permanently_blocked",
+	SIMLockOther:   "other",
+})
+
+func (lock SIMLock) String() string { return simLockLabels.Format(lock) }
+
+// MarshalText encodes the SIM lock state using its canonical label.
+func (lock SIMLock) MarshalText() ([]byte, error) {
+	return simLockLabels.MarshalLabel(lock)
+}
+
+// UnmarshalText reads a lock label, ignoring letter case and surrounding whitespace.
+func (lock *SIMLock) UnmarshalText(text []byte) error {
+	return simLockLabels.ParseLabel(text, lock)
+}
 
 // SIMPINStatus separates PIN protection from verification in the current session.
 // Retry counts and Enabled are meaningful only when their Known field is true.

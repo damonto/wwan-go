@@ -5,6 +5,7 @@ package modem
 import (
 	"context"
 	"encoding"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,7 +14,83 @@ import (
 	"time"
 )
 
-var _ encoding.BinaryUnmarshaler = (*kernelUevent)(nil)
+var (
+	_ encoding.BinaryUnmarshaler = (*kernelUevent)(nil)
+	_ encoding.TextMarshaler     = subsystemWWAN
+	_ encoding.TextMarshaler     = driverQMIWWAN
+	_ encoding.TextMarshaler     = ueventRemove
+)
+
+func TestDiscoveryText(t *testing.T) {
+	type textCodec interface {
+		encoding.TextMarshaler
+		encoding.TextUnmarshaler
+	}
+	for _, tt := range []struct {
+		name  string
+		codec textCodec
+		input string
+		want  string
+	}{
+		{"subsystem", new(kernelSubsystem), "usbmisc", "usbmisc"},
+		{"known driver", new(kernelDriver), "cdc_mbim", "cdc_mbim"},
+		{"other driver", new(kernelDriver), "rpmsg_chrdev", "rpmsg_chrdev"},
+		{"missing driver", new(kernelDriver), "", ""},
+		{"remove action", new(ueventAction), "remove", "remove"},
+		{"other action", new(ueventAction), "future-action", "future-action"},
+		{"empty action", new(ueventAction), "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			input := []byte(tt.input)
+			if err := tt.codec.UnmarshalText(input); err != nil {
+				t.Fatalf("UnmarshalText(%q): %v", input, err)
+			}
+			clear(input)
+			if text, err := tt.codec.MarshalText(); err != nil || string(text) != tt.want {
+				t.Errorf("MarshalText() = %q, %v, want %q", text, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestKernelSubsystemRejectsUnknownText(t *testing.T) {
+	for _, input := range []string{"", "block", "WWAN", "net\n"} {
+		subsystem := subsystemNet
+		if err := subsystem.UnmarshalText([]byte(input)); err == nil || subsystem != subsystemNet {
+			t.Errorf("UnmarshalText(%q) = %q, %v, want an error and the previous subsystem", input, subsystem, err)
+		}
+		if text, err := kernelSubsystem(input).MarshalText(); err == nil {
+			t.Errorf("MarshalText(%q) = %q, want an error", input, text)
+		}
+	}
+}
+
+func TestNonUTF8KernelNames(t *testing.T) {
+	const raw = "vendor\xff"
+	sysRoot := t.TempDir()
+	addDriverLink(t, sysRoot, sysRoot, raw)
+	driver := deviceDriver(sysRoot)
+	if driver != raw {
+		t.Fatalf("deviceDriver() = %q, want %q", driver, raw)
+	}
+	var event kernelUevent
+	if err := event.UnmarshalBinary([]byte(raw + "@/path\x00SUBSYSTEM=net")); err != nil || event.action != raw {
+		t.Fatalf("action = %q, %v, want raw kernel action", event.action, err)
+	}
+	for _, value := range []encoding.TextMarshaler{driver, event.action} {
+		if text, err := value.MarshalText(); !errors.Is(err, errInvalidKernelName) {
+			t.Errorf("MarshalText(%T) = %q, want a UTF-8 error", value, text)
+		}
+	}
+	driver = driverQMIWWAN
+	if err := driver.UnmarshalText([]byte(raw)); !errors.Is(err, errInvalidKernelName) || driver != driverQMIWWAN {
+		t.Errorf("driver.UnmarshalText() = %q, %v, want original driver and UTF-8 error", driver, err)
+	}
+	action := ueventRemove
+	if err := action.UnmarshalText([]byte(raw)); !errors.Is(err, errInvalidKernelName) || action != ueventRemove {
+		t.Errorf("action.UnmarshalText() = %q, %v, want original action and UTF-8 error", action, err)
+	}
+}
 
 func TestDiscoverFixture(t *testing.T) {
 	root := t.TempDir()
@@ -182,7 +259,7 @@ func TestDiscoverPreservesKernelProtocolOnQCOMAncestor(t *testing.T) {
 					t.Fatalf("os.MkdirAll(%q) error = %v", path, err)
 				}
 			}
-			addPlatformDriverLink(t, sysRoot, modemPath, qcomSoCDriverName)
+			addPlatformDriverLink(t, sysRoot, modemPath, "qcom-q6v5-mss")
 			typePath := filepath.Join(entryPath, "type")
 			if err := os.WriteFile(typePath, []byte(tt.protocol+"\n"), 0o644); err != nil {
 				t.Fatalf("os.WriteFile(%q) error = %v", typePath, err)
@@ -212,7 +289,10 @@ func TestKernelProtocolUsesMetadataOnly(t *testing.T) {
 	}{
 		{name: "WWAN QMI type", typeValue: "QMI\n", entryName: "port0", want: ProtocolQMI},
 		{name: "WWAN MBIM type", typeValue: "MBIM\n", entryName: "port0", want: ProtocolMBIM},
+		{name: "mixed case WWAN type", typeValue: "  mBiM\n", entryName: "port0", want: ProtocolMBIM},
 		{name: "WWAN type takes priority", typeValue: "QMI\n", driver: "cdc_mbim", entryName: "port0", want: ProtocolQMI},
+		{name: "unknown protocol falls back to driver", typeValue: "unknown\n", driver: "qmi_wwan", entryName: "port0", want: ProtocolQMI},
+		{name: "unrecognized type falls back to driver", typeValue: "AT\n", driver: "cdc_mbim", entryName: "port0", want: ProtocolMBIM},
 		{name: "QMI driver", driver: "qmi_wwan", entryName: "cdc-wdm0", want: ProtocolQMI},
 		{name: "MBIM driver", driver: "cdc_mbim", entryName: "cdc-wdm0", want: ProtocolMBIM},
 		{name: "misleading QMI name", entryName: "definitely-qmi", want: ProtocolUnknown},
@@ -395,25 +475,31 @@ func TestKernelUeventUnmarshalBinary(t *testing.T) {
 		name    string
 		data    string
 		want    kernelUevent
-		wantErr bool
+		wantErr error
 	}{
 		{name: "wwan", data: "add@/devices/x\x00SUBSYSTEM=wwan\x00", want: kernelUevent{action: "add", subsystem: "wwan", devPath: "/devices/x"}},
 		{name: "usbmisc", data: "change@/devices/x\x00SUBSYSTEM=usbmisc\x00", want: kernelUevent{action: "change", subsystem: "usbmisc", devPath: "/devices/x"}},
 		{name: "net", data: "add@/devices/x\x00SUBSYSTEM=net\x00DEVNAME=wwan0\x00", want: kernelUevent{action: "add", subsystem: "net", devName: "wwan0", devPath: "/devices/x"}},
 		{name: "tty", data: "add@/devices/x\x00SUBSYSTEM=tty\x00", want: kernelUevent{action: "add", subsystem: "tty", devPath: "/devices/x"}},
 		{name: "rpmsg", data: "add@/devices/x\x00SUBSYSTEM=rpmsg\x00", want: kernelUevent{action: "add", subsystem: "rpmsg", devPath: "/devices/x"}},
-		{name: "unrelated subsystem", data: "add@/devices/x\x00SUBSYSTEM=block\x00", wantErr: true},
+		{name: "last values win", data: "add@/first\x00SUBSYSTEM=block\x00SUBSYSTEM=wwan\x00ACTION=remove\x00ACTION=bind\x00DEVNAME=wwan0\x00DEVPATH=/last", want: kernelUevent{action: "bind", subsystem: "wwan", devName: "wwan0", devPath: "/last"}},
+		{name: "empty action overrides header", data: "remove@/path\x00ACTION=\x00SUBSYSTEM=net", want: kernelUevent{subsystem: "net", devPath: "/path"}},
+		{name: "unrelated subsystem", data: "add@/devices/x\x00SUBSYSTEM=block\x00", wantErr: errNotModemUevent},
+		{name: "last subsystem is unrelated", data: "add@/path\x00SUBSYSTEM=net\x00SUBSYSTEM=block", wantErr: errNotModemUevent},
+		{name: "missing subsystem", data: "add@/path", wantErr: errNotModemUevent},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := kernelUevent{action: "unchanged"}
 			want := tt.want
-			if tt.wantErr {
+			if tt.wantErr != nil {
 				want = got
 			}
-			err := got.UnmarshalBinary([]byte(tt.data))
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("UnmarshalBinary() error = %v, wantErr %t", err, tt.wantErr)
+			data := []byte(tt.data)
+			err := got.UnmarshalBinary(data)
+			clear(data)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("UnmarshalBinary() error = %v, want %v", err, tt.wantErr)
 			}
 			if got != want {
 				t.Errorf("UnmarshalBinary() = %#v, want %#v", got, want)

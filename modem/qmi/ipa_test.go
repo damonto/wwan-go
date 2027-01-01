@@ -2,6 +2,7 @@ package qmi
 
 import (
 	"context"
+	"encoding"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -18,6 +19,11 @@ import (
 	"github.com/damonto/wwan-go/qcom/idl/wda"
 	"github.com/damonto/wwan-go/qcom/idl/wds"
 	"github.com/damonto/wwan-go/qcom/tlv"
+)
+
+var (
+	_ encoding.TextMarshaler   = ipaMAPv4
+	_ encoding.TextUnmarshaler = (*ipaOffload)(nil)
 )
 
 func TestIPADPMConfig(t *testing.T) {
@@ -63,6 +69,42 @@ func TestIPADPMConfig(t *testing.T) {
 	}
 }
 
+func TestIPAOffloadText(t *testing.T) {
+	for _, tt := range []struct {
+		version ipaOffload
+		label   string
+	}{
+		{ipaMAPv4, "MAPv4"},
+		{ipaMAPv5, "MAPv5"},
+	} {
+		t.Run(tt.label, func(t *testing.T) {
+			text, err := tt.version.MarshalText()
+			if err != nil || string(text) != tt.label {
+				t.Fatalf("MarshalText() = %q, %v, want %q", text, err, tt.label)
+			}
+			for _, input := range []string{tt.label, tt.label + "\n", tt.label + "-extra\n"} {
+				var offload ipaOffload
+				if err := offload.UnmarshalText([]byte(input)); err != nil || offload != tt.version {
+					t.Errorf("UnmarshalText(%q) = %q, %v, want %q", input, offload, err, tt.version)
+				}
+			}
+		})
+	}
+	t.Run("unrecognized version", func(t *testing.T) {
+		for _, input := range []string{"", "MAPv6", "mapv5", " MAPv4"} {
+			offload := ipaMAPv5
+			if err := offload.UnmarshalText([]byte(input)); err == nil || offload != ipaMAPv5 {
+				t.Errorf("UnmarshalText(%q) = %q, %v, want an error and the previous version", input, offload, err)
+			}
+		}
+		for _, offload := range []ipaOffload{ipaOffloadUnknown, "MAPv6", "MAPv5-extra"} {
+			if text, err := offload.MarshalText(); err == nil {
+				t.Errorf("MarshalText(%q) = %q, want an error", offload, text)
+			}
+		}
+	})
+}
+
 func TestIPARMNetFlags(t *testing.T) {
 	tests := []struct {
 		name string
@@ -88,6 +130,12 @@ func TestIPARMNetFlags(t *testing.T) {
 			rx:   "MAPv5-extra\n",
 			tx:   "unknown\n",
 			want: rmnetFlagIngressDeaggregation | rmnetFlagIngressMAPChecksumV5,
+		},
+		{
+			name: "unrecognized receive offload leaves transmit enabled",
+			rx:   "mapv4\n",
+			tx:   "MAPv4-extra\n",
+			want: rmnetFlagIngressDeaggregation | rmnetFlagEgressMAPChecksumV4,
 		},
 	}
 

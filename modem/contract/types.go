@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/netip"
 	"time"
+
+	"github.com/damonto/wwan-go/internal/enumtext"
 )
 
 // Result is a streamed value or an error. Errors are terminal unless the
@@ -14,6 +16,7 @@ type Result[T any] struct {
 	Err   error
 }
 
+// Protocol identifies a modem control protocol. Its zero value is unknown.
 type Protocol uint8
 
 const (
@@ -22,17 +25,25 @@ const (
 	ProtocolMBIM
 )
 
-func (p Protocol) String() string {
-	switch p {
-	case ProtocolQMI:
-		return "QMI"
-	case ProtocolMBIM:
-		return "MBIM"
-	default:
-		return "unknown"
-	}
+var protocolLabels = enumtext.New(map[Protocol]string{
+	ProtocolUnknown: "unknown",
+	ProtocolQMI:     "QMI",
+	ProtocolMBIM:    "MBIM",
+})
+
+func (protocol Protocol) String() string { return protocolLabels.Format(protocol) }
+
+// MarshalText encodes the protocol as unknown, QMI, or MBIM.
+func (protocol Protocol) MarshalText() ([]byte, error) {
+	return protocolLabels.MarshalLabel(protocol)
 }
 
+// UnmarshalText reads a protocol label, ignoring letter case and surrounding whitespace.
+func (protocol *Protocol) UnmarshalText(text []byte) error {
+	return protocolLabels.ParseLabel(text, protocol)
+}
+
+// Access selects how a client reaches a modem. Its zero value selects auto-detection.
 type Access uint8
 
 const (
@@ -41,15 +52,22 @@ const (
 	AccessDirect
 )
 
-func (a Access) String() string {
-	switch a {
-	case AccessProxy:
-		return "proxy"
-	case AccessDirect:
-		return "direct"
-	default:
-		return "auto"
-	}
+var accessLabels = enumtext.New(map[Access]string{
+	AccessAuto:   "auto",
+	AccessProxy:  "proxy",
+	AccessDirect: "direct",
+})
+
+func (access Access) String() string { return accessLabels.Format(access) }
+
+// MarshalText encodes the access mode as auto, proxy, or direct.
+func (access Access) MarshalText() ([]byte, error) {
+	return accessLabels.MarshalLabel(access)
+}
+
+// UnmarshalText reads an access label, ignoring letter case and surrounding whitespace.
+func (access *Access) UnmarshalText(text []byte) error {
+	return accessLabels.ParseLabel(text, access)
 }
 
 type Technology uint64

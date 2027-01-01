@@ -41,7 +41,7 @@ func TestNetworkPortsForControlPortUsesQCOMPlatformAssociation(t *testing.T) {
 	network := Port{
 		Type:        PortNetwork,
 		Name:        "rmnet0",
-		Driver:      bamDMUXDriverName,
+		Driver:      "bam-dmux",
 		ControlPath: "/dev/rpmsg0",
 		QMIEndpoint: QMIEndpoint{Type: QMIEndpointBAMDMUX, InterfaceNumber: 3, SIOPort: 0x0e07},
 	}

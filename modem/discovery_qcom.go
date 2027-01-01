@@ -9,17 +9,12 @@ import (
 	"strings"
 )
 
-const (
-	qcomSoCDriverName = "qcom-q6v5-mss"
-	bamDMUXDriverName = "bam-dmux"
-	ipaDriverName     = "ipa"
-	bamDMUXSIOPort0   = 0x0e04
-)
+const bamDMUXSIOPort0 = 0x0e04
 
 func hasQCOMSoCDriver(entryPath string) bool {
 	// udev DRIVERS matching walks the full parent chain. RPMSG endpoints often
 	// have their own nearer driver, while qcom-q6v5-mss owns an ancestor.
-	return deviceHasDriver(filepath.Join(entryPath, "device"), qcomSoCDriverName)
+	return driverDevicePath(filepath.Join(entryPath, "device"), driverQCOMSoC) != ""
 }
 
 func discoverQCOMSoC(ctx context.Context, cfg discoveryConfig) (Device, bool, error) {
@@ -48,8 +43,8 @@ func discoverQCOMSoC(ctx context.Context, cfg discoveryConfig) (Device, bool, er
 func qcomSoCControlPorts(ctx context.Context, cfg discoveryConfig) ([]Port, string, error) {
 	var ports []Port
 	physicalPath := ""
-	for _, subsystem := range []string{"wwan", "rpmsg"} {
-		classPath := filepath.Join(cfg.sysRoot, "class", subsystem)
+	for _, subsystem := range [...]kernelSubsystem{subsystemWWAN, subsystemRPMsg} {
+		classPath := filepath.Join(cfg.sysRoot, "class", string(subsystem))
 		entries, err := os.ReadDir(classPath)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -62,7 +57,8 @@ func qcomSoCControlPorts(ctx context.Context, cfg discoveryConfig) ([]Port, stri
 				return nil, "", err
 			}
 			entryPath := filepath.Join(classPath, entry.Name())
-			if !hasQCOMSoCDriver(entryPath) {
+			parent := driverDevicePath(filepath.Join(entryPath, "device"), driverQCOMSoC)
+			if parent == "" {
 				continue
 			}
 			port, ok := qcomSoCPort(cfg, subsystem, entry.Name(), entryPath)
@@ -76,40 +72,34 @@ func qcomSoCControlPorts(ctx context.Context, cfg discoveryConfig) ([]Port, stri
 			}
 			ports = append(ports, port)
 			if physicalPath == "" && port.Type == PortQMI {
-				physicalPath = driverDevicePath(filepath.Join(entryPath, "device"), qcomSoCDriverName)
+				physicalPath = parent
 			}
 		}
 	}
 	return ports, physicalPath, nil
 }
 
-func qcomSoCPort(cfg discoveryConfig, subsystem, name, entryPath string) (Port, bool) {
+func qcomSoCPort(cfg discoveryConfig, subsystem kernelSubsystem, name, entryPath string) (Port, bool) {
 	port := Port{
 		Name:      name,
 		Path:      filepath.Join(cfg.devRoot, name),
 		SysPath:   entryPath,
-		Subsystem: subsystem,
-		Driver:    deviceDriver(filepath.Join(entryPath, "device")),
+		Subsystem: string(subsystem),
+		Driver:    string(deviceDriver(filepath.Join(entryPath, "device"))),
 	}
 	switch subsystem {
-	case "wwan":
+	case subsystemWWAN:
 		if kernelProtocol(entryPath) != ProtocolQMI {
 			return Port{}, false
 		}
 		port.Type = PortQMI
 		return port, true
-	case "rpmsg":
-		service := qcomRPMsgService(entryPath)
-		if !strings.HasPrefix(service, "DATA") || strings.HasPrefix(service, "DATA40") {
-			return Port{}, false
+	case subsystemRPMsg:
+		port.Type = qcomRPMsgPortType(entryPath)
+		if port.Type == PortAT {
+			port.Role = PortRoleSecondary
 		}
-		if strings.HasSuffix(service, "_CNTL") {
-			port.Type = PortQMI
-			return port, true
-		}
-		port.Type = PortAT
-		port.Role = PortRoleSecondary
-		return port, true
+		return port, port.Type != PortUnknown
 	default:
 		return Port{}, false
 	}
@@ -129,24 +119,26 @@ func qcomRPMsgService(entryPath string) string {
 }
 
 func qcomRPMsgProtocol(entryPath string) Protocol {
-	if filepath.Base(filepath.Dir(entryPath)) != "rpmsg" {
-		return ProtocolUnknown
-	}
-	if !hasQCOMSoCDriver(entryPath) {
-		return ProtocolUnknown
-	}
-	service := qcomRPMsgService(entryPath)
-	if !strings.HasPrefix(service, "DATA") || strings.HasPrefix(service, "DATA40") {
-		return ProtocolUnknown
-	}
-	if strings.HasSuffix(service, "_CNTL") {
+	subsystem := kernelSubsystem(filepath.Base(filepath.Dir(entryPath)))
+	if subsystem == subsystemRPMsg && hasQCOMSoCDriver(entryPath) && qcomRPMsgPortType(entryPath) == PortQMI {
 		return ProtocolQMI
 	}
 	return ProtocolUnknown
 }
 
+func qcomRPMsgPortType(entryPath string) PortType {
+	service := qcomRPMsgService(entryPath)
+	if !strings.HasPrefix(service, "DATA") || strings.HasPrefix(service, "DATA40") {
+		return PortUnknown
+	}
+	if strings.HasSuffix(service, "_CNTL") {
+		return PortQMI
+	}
+	return PortAT
+}
+
 func qcomSoCNetworkPorts(ctx context.Context, cfg discoveryConfig, controlPath string) ([]Port, error) {
-	classPath := filepath.Join(cfg.sysRoot, "class", "net")
+	classPath := filepath.Join(cfg.sysRoot, "class", string(subsystemNet))
 	entries, err := os.ReadDir(classPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -161,7 +153,7 @@ func qcomSoCNetworkPorts(ctx context.Context, cfg discoveryConfig, controlPath s
 		}
 		sysPath := filepath.Join(classPath, entry.Name())
 		driver := deviceDriver(filepath.Join(sysPath, "device"))
-		if driver != bamDMUXDriverName && driver != ipaDriverName {
+		if !isQCOMSoCNetworkDriver(driver) {
 			continue
 		}
 		endpoint, err := qcomSoCEndpoint(sysPath, driver)
@@ -174,8 +166,8 @@ func qcomSoCNetworkPorts(ctx context.Context, cfg discoveryConfig, controlPath s
 			Type:        PortNetwork,
 			Name:        entry.Name(),
 			SysPath:     sysPath,
-			Subsystem:   "net",
-			Driver:      driver,
+			Subsystem:   string(subsystemNet),
+			Driver:      string(driver),
 			QMIEndpoint: endpoint,
 			ControlPath: controlPath,
 		})
@@ -183,11 +175,15 @@ func qcomSoCNetworkPorts(ctx context.Context, cfg discoveryConfig, controlPath s
 	return ports, nil
 }
 
-func qcomSoCEndpoint(sysPath, driver string) (QMIEndpoint, error) {
+func isQCOMSoCNetworkDriver(driver kernelDriver) bool {
+	return driver == driverBAMDMUX || driver == driverIPA
+}
+
+func qcomSoCEndpoint(sysPath string, driver kernelDriver) (QMIEndpoint, error) {
 	switch driver {
-	case ipaDriverName:
+	case driverIPA:
 		return QMIEndpoint{Type: QMIEndpointEmbedded, InterfaceNumber: 1}, nil
-	case bamDMUXDriverName:
+	case driverBAMDMUX:
 		portNumber, ok := qcomSoCDevPort(sysPath)
 		if !ok {
 			return QMIEndpoint{}, errors.New("BAM-DMUX dev_port is missing or invalid")
@@ -217,19 +213,18 @@ func qcomSoCDevPort(sysPath string) (int, bool) {
 	return 0, false
 }
 
-func driverDevicePath(deviceLink, driver string) string {
+func driverDevicePath(deviceLink string, driver kernelDriver) string {
 	path, err := filepath.EvalSymlinks(deviceLink)
 	if err != nil {
 		return ""
 	}
-	fallback := path
 	for {
-		if symlinkBase(filepath.Join(path, "driver")) == driver {
+		if linkedDriver(path) == driver {
 			return path
 		}
 		parent := filepath.Dir(path)
 		if parent == path {
-			return fallback
+			return ""
 		}
 		path = parent
 	}

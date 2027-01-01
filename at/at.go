@@ -110,6 +110,58 @@ func (d *Reader) run(ctx context.Context, command string) (string, error) {
 	return d.readResponse(ctx, command)
 }
 
+type responseLineKind uint8
+
+const (
+	responseOther responseLineKind = iota
+	responseOK
+	responseError
+	responseCSIM
+	responseCMEError
+	responseCMSError
+)
+
+var responseLineFormats = [...]struct {
+	label    string
+	hasColon bool
+}{
+	responseOK:       {label: "OK"},
+	responseError:    {label: "ERROR"},
+	responseCSIM:     {label: "+CSIM", hasColon: true},
+	responseCMEError: {label: "+CME ERROR", hasColon: true},
+	responseCMSError: {label: "+CMS ERROR", hasColon: true},
+}
+
+var errUnknownResponseLabel = errors.New("unknown AT response label")
+
+// MarshalText returns the AT label, excluding any colon and parameters.
+func (kind responseLineKind) MarshalText() ([]byte, error) {
+	if int(kind) >= len(responseLineFormats) || responseLineFormats[kind].label == "" {
+		return nil, errUnknownResponseLabel
+	}
+	return []byte(responseLineFormats[kind].label), nil
+}
+
+func (kind *responseLineKind) UnmarshalText(text []byte) error {
+	label := string(text)
+	for index, format := range responseLineFormats {
+		if format.label != "" && strings.EqualFold(label, format.label) {
+			*kind = responseLineKind(index)
+			return nil
+		}
+	}
+	return errUnknownResponseLabel
+}
+
+func parseResponseLine(line string) (responseLineKind, string) {
+	label, body, hasColon := strings.Cut(line, ":")
+	var kind responseLineKind
+	if err := kind.UnmarshalText([]byte(label)); err != nil || hasColon != responseLineFormats[kind].hasColon {
+		return responseOther, ""
+	}
+	return kind, strings.TrimSpace(body)
+}
+
 func (d *Reader) readResponse(ctx context.Context, command string) (string, error) {
 	var response string
 	for {
@@ -118,15 +170,15 @@ func (d *Reader) readResponse(ctx context.Context, command string) (string, erro
 			return "", err
 		}
 
-		upper := strings.ToUpper(line)
-		switch {
-		case upper == "OK":
+		kind, _ := parseResponseLine(line)
+		switch kind {
+		case responseOK:
 			if response != "" {
 				return response, nil
 			}
-		case upper == "ERROR", strings.HasPrefix(upper, "+CME ERROR:"), strings.HasPrefix(upper, "+CMS ERROR:"):
+		case responseError, responseCMEError, responseCMSError:
 			return "", errors.New(line)
-		case strings.HasPrefix(upper, "+CSIM:"):
+		case responseCSIM:
 			response = line
 		}
 	}

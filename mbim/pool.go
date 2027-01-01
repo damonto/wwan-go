@@ -3,9 +3,9 @@ package mbim
 import (
 	"context"
 	"fmt"
-	"path/filepath"
-	"strings"
 	"sync"
+
+	"github.com/damonto/wwan-go/internal/devicepath"
 )
 
 type directClientPool struct {
@@ -24,7 +24,7 @@ type directClientEntry struct {
 var directClients directClientPool
 
 func (p *directClientPool) acquire(ctx context.Context, device string, dialer Dialer, slot int) (*Client, error) {
-	key := mbimDeviceKey(device)
+	key := devicepath.Key(device)
 	for {
 		p.mu.Lock()
 		if entry := p.entries[key]; entry != nil {
@@ -165,13 +165,4 @@ func (c *Client) connectLease(ctx context.Context) error {
 		return nil
 	}
 	return c.ensureSlotActivated(ctx)
-}
-
-func mbimDeviceKey(device string) string {
-	device = filepath.Clean(strings.TrimSpace(device))
-	resolved, err := filepath.EvalSymlinks(device)
-	if err == nil {
-		return resolved
-	}
-	return device
 }

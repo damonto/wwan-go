@@ -10,7 +10,7 @@ import (
 )
 
 func simPINStatus(pin mbimproto.PINInfo) contract.SIMPINStatus {
-	result := contract.SIMPINStatus{Supported: true, Lock: contract.SIMLockUnknown}
+	result := contract.SIMPINStatus{Supported: true}
 	if pin.State == mbimproto.PINStateUnlocked {
 		result.Lock = contract.SIMLockNone
 	}
@@ -104,7 +104,7 @@ func pinOperationError(result mbimproto.PINInfo, err error) error {
 		}
 	}
 	if result.Type == mbimproto.PINTypeNone {
-		status = contract.SIMPINStatus{Lock: contract.SIMLockUnknown}
+		status = contract.SIMPINStatus{}
 	}
 	return &contract.PINOperationError{Status: status, Reason: reason, Cause: err}
 }

@@ -75,48 +75,49 @@ func TestUIMAddProfile(t *testing.T) {
 }
 
 func TestUIMAddProfileFailure(t *testing.T) {
-	for _, name := range []string{"failure", "cancel", "callback error"} {
-		t.Run(name, func(t *testing.T) {
+	stop := errors.New("stop")
+	for _, tc := range []struct {
+		name         string
+		cancelOnSend bool
+		callbackErr  error
+		wantErr      error
+	}{
+		{name: "modem failure"},
+		{name: "cancel", cancelOnSend: true, wantErr: context.Canceled},
+		{name: "callback error", callbackErr: stop, wantErr: stop},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			tr := &uimChunkTransport{fakeTransport: fakeTransport{t: t}, want: 0x68}
+			tr := &uimChunkTransport{fakeTransport: fakeTransport{t: t}, want: uim.MessageAddProfile}
 			tr.calls = []transportCall{{check: func(Request) {
-				if name == "cancel" {
+				if tc.cancelOnSend {
 					cancel()
 					return
 				}
 				tr.stream <- Indication{
 					Service:   uim.Service,
-					MessageID: 0x68,
+					MessageID: uim.MessageAddProfile,
 					TLVs: tlv.TLVs{
 						tlv.Uint(1, byte(1)),
-						tlv.Uint(2, uint32(1)),
-						tlv.Uint(0x10, uint32(3)),
+						tlv.Uint(2, uint32(uim.ProfileDownloadError)),
+						tlv.Uint(0x10, uint32(uim.DownloadErrorCauseNetwork)),
 					},
 				}
-			}, resp: successResponse(0x68)}}
+			}, resp: successResponse(uim.MessageAddProfile)}}
 			c := &Client{transport: tr}
-			stop := errors.New("stop")
 			err := c.UIMAddProfile(ctx, uim.AddProfileRequest{ActivationCode: []byte("x")}, func(uim.AddProfileIndication) error {
-				if name == "callback error" {
-					return stop
-				}
-				return nil
+				return tc.callbackErr
 			})
-			switch name {
-			case "failure":
-				var downloadErr *UIMDownloadError
-				if !errors.As(err, &downloadErr) || downloadErr.Progress.ErrorCause == nil || *downloadErr.Progress.ErrorCause != 3 {
-					t.Fatalf("error = %v", err)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("error = %v, want %v", err, tc.wantErr)
 				}
-			case "cancel":
-				if !errors.Is(err, context.Canceled) {
-					t.Fatalf("error = %v", err)
-				}
-			case "callback error":
-				if !errors.Is(err, stop) {
-					t.Fatalf("error = %v", err)
-				}
+				return
+			}
+			var downloadErr *UIMDownloadError
+			if !errors.As(err, &downloadErr) || downloadErr.Progress.ErrorCause == nil || *downloadErr.Progress.ErrorCause != uim.DownloadErrorCauseNetwork {
+				t.Fatalf("error = %v, want modem network failure", err)
 			}
 		})
 	}

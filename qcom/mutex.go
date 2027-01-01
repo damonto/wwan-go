@@ -26,11 +26,12 @@ func (m *contextMutex) Lock() {
 
 func (m *contextMutex) LockContext(ctx context.Context) error {
 	m.init()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	select {
 	case <-m.token:
+		if err := ctx.Err(); err != nil {
+			m.Unlock()
+			return err
+		}
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()

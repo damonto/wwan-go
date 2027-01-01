@@ -8,6 +8,7 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/damonto/wwan-go/qcom"
@@ -703,6 +704,145 @@ func (c *asyncPacketConn) waitWrites(tb testing.TB, want int) {
 			tb.Fatalf("writes = %d, want at least %d", got, want)
 		}
 	}
+}
+
+func TestClientWaitsOnIndependentSockets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		nasConn, uimConn := newAsyncPacketConn(), newAsyncPacketConn()
+		tr := newDialingTransport(&fakeDialer{conn: uimConn}, nas.Service, nasConn)
+		client, err := qcom.NewClient(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+
+		exchange := func(service qcom.ServiceType, id qcom.MessageID) <-chan error {
+			done := make(chan error, 1)
+			go func() {
+				_, err := client.Exchange(t.Context(), service, id, nil)
+				done <- err
+			}()
+			return done
+		}
+		nasDone := exchange(nas.Service, nas.MessageGetServingSystem)
+		<-nasConn.writeSignals
+		uimDone := exchange(uim.Service, uim.MessageGetCardStatus)
+		synctest.Wait()
+		select {
+		case <-uimConn.writeSignals:
+		default:
+			t.Fatal("UIM waited for the NAS response")
+		}
+		uimConn.frames <- []byte{2, 2, 0, uim.MessageGetCardStatus, 0, 7, 0, 2, 4, 0, 0, 0, 0, 0}
+		if err := <-uimDone; err != nil {
+			t.Fatal(err)
+		}
+		nasConn.frames <- []byte{2, 1, 0, nas.MessageGetServingSystem, 0, 7, 0, 2, 4, 0, 0, 0, 0, 0}
+		if err := <-nasDone; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+type dialFunc func(context.Context, qcom.ServiceType) (packetConn, error)
+
+func (dial dialFunc) Dial(ctx context.Context, service qcom.ServiceType) (packetConn, error) {
+	return dial(ctx, service)
+}
+
+func TestDiscoveryLeavesEstablishedServiceAvailable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{}, 2)
+		release := make(chan struct{})
+		dial := dialFunc(func(ctx context.Context, _ qcom.ServiceType) (packetConn, error) {
+			started <- struct{}{}
+			select {
+			case <-release:
+				return newAsyncPacketConn(), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+		conn := newAsyncPacketConn()
+		tr := newDialingTransport(dial, uim.Service, conn)
+		client, err := qcom.NewClient(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		subscribed := make(chan error, 1)
+		go func() {
+			_, err := client.ServiceIndications(t.Context(), nas.Service, nas.MessageSigInfo)
+			subscribed <- err
+		}()
+		<-started
+		waitCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		waiter := make(chan error, 1)
+		go func() {
+			_, err := tr.BindService(waitCtx, nas.Service)
+			waiter <- err
+		}()
+		exchanged := make(chan error, 1)
+		go func() {
+			_, err := client.Exchange(t.Context(), uim.Service, uim.MessageGetCardStatus, nil)
+			exchanged <- err
+		}()
+		synctest.Wait()
+		select {
+		case <-conn.writeSignals:
+		default:
+			t.Fatal("UIM waited for NAS service discovery")
+		}
+		if len(started) != 0 {
+			t.Fatal("opened the same service twice")
+		}
+		conn.frames <- []byte{2, 1, 0, uim.MessageGetCardStatus, 0, 7, 0, 2, 4, 0, 0, 0, 0, 0}
+		if err := <-exchanged; err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		if err := <-waiter; !errors.Is(err, context.Canceled) {
+			t.Fatalf("waiting for discovery = %v", err)
+		}
+		close(release)
+		if err := <-subscribed; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestCloseDuringDiscovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		conn := newAsyncPacketConn()
+		dial := dialFunc(func(ctx context.Context, _ qcom.ServiceType) (packetConn, error) {
+			close(started)
+			<-ctx.Done()
+			return conn, nil
+		})
+		tr := newDialingTransport(dial, uim.Service, newAsyncPacketConn())
+		done := make(chan error, 1)
+		go func() {
+			_, err := tr.BindService(t.Context(), nas.Service)
+			done <- err
+		}()
+		<-started
+		if err := tr.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; !errors.Is(err, errTransportClosed) {
+			t.Fatalf("discovery after transport close = %v", err)
+		}
+		select {
+		case _, open := <-conn.frames:
+			if open {
+				t.Fatal("unexpected frame")
+			}
+		default:
+			t.Fatal("socket returned during close remains open")
+		}
+	})
 }
 
 type removedConn struct{ *asyncPacketConn }

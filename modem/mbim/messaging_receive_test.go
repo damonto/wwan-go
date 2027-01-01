@@ -205,12 +205,13 @@ func newMessagingTestBackend(t *testing.T, records []mbimproto.SMSPDURecord, sta
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
+	backend := New(client, "/dev/test")
 	t.Cleanup(func() {
-		if err := client.Close(); err != nil {
+		if err := backend.Close(); err != nil {
 			t.Errorf("Close() error = %v", err)
 		}
 	})
-	return New(client, "/dev/test"), modem
+	return backend, modem
 }
 
 func (m *messagingTestModem) serve() error {

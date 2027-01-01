@@ -138,7 +138,7 @@ func (c *Client) OpenPDNs(ctx context.Context, configs []PDNConfig) ([]PDNOpenRe
 		}
 		requests[i] = req
 	}
-	responses, responseErrs, dispatchErr := c.dispatchRequests(ctx, requests)
+	responses, responseErrs, dispatchErr := c.dispatchWDSStarts(ctx, requests)
 	if dispatchErr != nil {
 		var settleErr error
 		for i := range responses {

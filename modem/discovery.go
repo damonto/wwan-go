@@ -10,12 +10,79 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
 	defaultSysRoot = "/sys"
 	defaultDevRoot = "/dev"
 )
+
+type kernelSubsystem string
+
+const (
+	subsystemWWAN    kernelSubsystem = "wwan"
+	subsystemUSBMisc kernelSubsystem = "usbmisc"
+	subsystemNet     kernelSubsystem = "net"
+	subsystemTTY     kernelSubsystem = "tty"
+	subsystemRPMsg   kernelSubsystem = "rpmsg"
+)
+
+var modemSubsystems = []kernelSubsystem{subsystemWWAN, subsystemUSBMisc, subsystemNet, subsystemTTY, subsystemRPMsg}
+
+var errUnknownModemSubsystem = errors.New("unknown modem subsystem")
+
+func (subsystem kernelSubsystem) MarshalText() ([]byte, error) {
+	if !slices.Contains(modemSubsystems, subsystem) {
+		return nil, errUnknownModemSubsystem
+	}
+	return []byte(subsystem), nil
+}
+
+func (subsystem *kernelSubsystem) UnmarshalText(text []byte) error {
+	name := kernelSubsystem(text)
+	if !slices.Contains(modemSubsystems, name) {
+		return errUnknownModemSubsystem
+	}
+	*subsystem = name
+	return nil
+}
+
+type kernelDriver string
+
+const (
+	driverQMIWWAN kernelDriver = "qmi_wwan"
+	driverCDCMBIM kernelDriver = "cdc_mbim"
+	driverQCOMSoC kernelDriver = "qcom-q6v5-mss"
+	driverBAMDMUX kernelDriver = "bam-dmux"
+	driverIPA     kernelDriver = "ipa"
+)
+
+func (driver kernelDriver) MarshalText() ([]byte, error) {
+	return marshalKernelName(string(driver))
+}
+
+func (driver *kernelDriver) UnmarshalText(text []byte) error {
+	return unmarshalKernelName(text, driver)
+}
+
+var errInvalidKernelName = errors.New("kernel name contains invalid UTF-8")
+
+// Linux paths and uevents carry raw bytes. The text interfaces use UTF-8.
+func marshalKernelName(name string) ([]byte, error) {
+	if !utf8.ValidString(name) {
+		return nil, errInvalidKernelName
+	}
+	return []byte(name), nil
+}
+
+func unmarshalKernelName[Name ~string](text []byte, dst *Name) error {
+	if !utf8.Valid(text) {
+		return errInvalidKernelName
+	}
+	*dst = Name(text)
+	return nil
+}
 
 type discoveryConfig struct {
 	sysRoot     string
@@ -24,13 +91,13 @@ type discoveryConfig struct {
 }
 
 func discover(ctx context.Context, cfg discoveryConfig) ([]Device, error) {
-	classes := []string{"wwan", "usbmisc"}
+	classes := [...]kernelSubsystem{subsystemWWAN, subsystemUSBMisc}
 	devices := make(map[string]Device)
 	for _, class := range classes {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		classPath := filepath.Join(cfg.sysRoot, "class", class)
+		classPath := filepath.Join(cfg.sysRoot, "class", string(class))
 		entries, err := os.ReadDir(classPath)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -75,8 +142,8 @@ func discover(ctx context.Context, cfg discoveryConfig) ([]Device, error) {
 	return result, nil
 }
 
-func inspectDevice(cfg discoveryConfig, subsystem, name string) (Device, bool, error) {
-	classPath := filepath.Join(cfg.sysRoot, "class", subsystem)
+func inspectDevice(cfg discoveryConfig, subsystem kernelSubsystem, name string) (Device, bool, error) {
+	classPath := filepath.Join(cfg.sysRoot, "class", string(subsystem))
 	entryPath := filepath.Join(classPath, name)
 	protocol := kernelProtocol(entryPath)
 	if protocol == ProtocolUnknown {
@@ -123,8 +190,8 @@ type controlPortConfig struct {
 	name       string
 	path       string
 	sysPath    string
-	subsystem  string
-	driver     string
+	subsystem  kernelSubsystem
+	driver     kernelDriver
 	protocol   Protocol
 	interfaces []string
 }
@@ -143,13 +210,13 @@ func devicePorts(cfg controlPortConfig) []Port {
 		Name:      cfg.name,
 		Path:      cfg.path,
 		SysPath:   cfg.sysPath,
-		Subsystem: cfg.subsystem,
-		Driver:    cfg.driver,
+		Subsystem: string(cfg.subsystem),
+		Driver:    string(cfg.driver),
 		USB:       controlUSB,
 	}}
 	for _, interfaceName := range cfg.interfaces {
 		port := networkPort(cfg.sysRoot, interfaceName, cfg.driver, cfg.path, controlUSB)
-		if cfg.protocol == ProtocolQMI && cfg.driver == "qmi_wwan" && controlUSB.Valid {
+		if cfg.protocol == ProtocolQMI && cfg.driver == driverQMIWWAN && controlUSB.Valid {
 			port.QMIEndpoint = QMIEndpoint{Type: QMIEndpointHSUSB, InterfaceNumber: uint32(controlUSB.Number)}
 		}
 		ports = append(ports, port)
@@ -158,7 +225,7 @@ func devicePorts(cfg controlPortConfig) []Port {
 }
 
 func attachTTYPorts(ctx context.Context, cfg discoveryConfig, devices map[string]Device) error {
-	classPath := filepath.Join(cfg.sysRoot, "class", "tty")
+	classPath := filepath.Join(cfg.sysRoot, "class", string(subsystemTTY))
 	entries, err := os.ReadDir(classPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -192,8 +259,8 @@ func attachTTYPorts(ctx context.Context, cfg discoveryConfig, devices map[string
 			Name:      name,
 			Path:      path,
 			SysPath:   entryPath,
-			Subsystem: "tty",
-			Driver:    deviceDriver(filepath.Join(entryPath, "device")),
+			Subsystem: string(subsystemTTY),
+			Driver:    string(deviceDriver(filepath.Join(entryPath, "device"))),
 			USB:       usbInterface(filepath.Join(entryPath, "device")),
 		}
 		device.Ports = append(device.Ports, port)
@@ -328,13 +395,13 @@ func readUint(path string, base, bits int) (uint64, bool) {
 	return value, err == nil
 }
 
-func deviceDriver(deviceLink string) string {
+func deviceDriver(deviceLink string) kernelDriver {
 	path, err := filepath.EvalSymlinks(deviceLink)
 	if err != nil {
 		return ""
 	}
 	for {
-		if driver := symlinkBase(filepath.Join(path, "driver")); driver != "" {
+		if driver := linkedDriver(path); driver != "" {
 			return driver
 		}
 		parent := filepath.Dir(path)
@@ -345,39 +412,30 @@ func deviceDriver(deviceLink string) string {
 	}
 }
 
-func deviceHasDriver(deviceLink, driver string) bool {
-	path, err := filepath.EvalSymlinks(deviceLink)
+func linkedDriver(devicePath string) kernelDriver {
+	target, err := filepath.EvalSymlinks(filepath.Join(devicePath, "driver"))
 	if err != nil {
-		return false
+		return ""
 	}
-	for {
-		if symlinkBase(filepath.Join(path, "driver")) == driver {
-			return true
-		}
-		parent := filepath.Dir(path)
-		if parent == path {
-			return false
-		}
-		path = parent
-	}
+	return kernelDriver(filepath.Base(target))
 }
 
-func networkPort(sysRoot, name, fallbackDriver, controlPath string, fallbackUSB USBInterface) Port {
+func networkPort(sysRoot, name string, fallbackDriver kernelDriver, controlPath string, fallbackUSB USBInterface) Port {
 	port := Port{
 		Type:        PortNetwork,
 		Name:        name,
-		Subsystem:   "net",
-		Driver:      fallbackDriver,
+		Subsystem:   string(subsystemNet),
+		Driver:      string(fallbackDriver),
 		USB:         fallbackUSB,
 		ControlPath: controlPath,
 	}
-	sysPath := filepath.Join(sysRoot, "class", "net", name)
+	sysPath := filepath.Join(sysRoot, "class", string(subsystemNet), name)
 	if _, err := os.Lstat(sysPath); err != nil {
 		return port
 	}
 	port.SysPath = sysPath
 	if driver := deviceDriver(filepath.Join(sysPath, "device")); driver != "" {
-		port.Driver = driver
+		port.Driver = string(driver)
 	}
 	if usb := usbInterface(filepath.Join(sysPath, "device")); usb.Valid {
 		port.USB = usb
@@ -431,32 +489,22 @@ func normalizeDevice(device Device) Device {
 }
 
 func kernelProtocol(entryPath string) Protocol {
-	if value, err := os.ReadFile(filepath.Join(entryPath, "type")); err == nil {
-		switch strings.ToUpper(strings.TrimSpace(string(value))) {
-		case "QMI":
-			return ProtocolQMI
-		case "MBIM":
-			return ProtocolMBIM
+	if data, err := os.ReadFile(filepath.Join(entryPath, "type")); err == nil {
+		var protocol Protocol
+		if err := protocol.UnmarshalText(data); err == nil && protocol != ProtocolUnknown {
+			return protocol
 		}
 	}
 	if protocol := qcomRPMsgProtocol(entryPath); protocol != ProtocolUnknown {
 		return protocol
 	}
 	switch deviceDriver(filepath.Join(entryPath, "device")) {
-	case "qmi_wwan":
+	case driverQMIWWAN:
 		return ProtocolQMI
-	case "cdc_mbim":
+	case driverCDCMBIM:
 		return ProtocolMBIM
 	}
 	return ProtocolUnknown
-}
-
-func symlinkBase(path string) string {
-	target, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return ""
-	}
-	return filepath.Base(target)
 }
 
 func networkInterfaces(entryPath string) ([]string, error) {

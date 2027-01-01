@@ -191,7 +191,7 @@ func TestOpenPDNsDispatchesOrderedStartsAfterPreparingAllClients(t *testing.T) {
 			}
 
 			transport := &fakeTransport{t: t, calls: calls}
-			client := &Client{transport: transport, slot: 1}
+			client := &Client{transport: dispatchingFakeTransport{transport}, slot: 1}
 			mux := &WDSMuxDataPort{MuxID: 1}
 			configs := make([]PDNConfig, len(tt.preferences))
 			for i, preference := range tt.preferences {
@@ -300,7 +300,7 @@ func TestOpenPDNsResultSemantics(t *testing.T) {
 			}
 
 			transport := &fakeTransport{t: t, calls: calls}
-			client := &Client{transport: transport, slot: 1}
+			client := &Client{transport: dispatchingFakeTransport{transport}, slot: 1}
 			mux := &WDSMuxDataPort{MuxID: 1}
 			configs := []PDNConfig{
 				{APN: "internet", IPPreference: preferences[0], MuxDataPort: mux},

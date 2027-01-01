@@ -86,27 +86,19 @@ func (c *Client) ReadNITZ(ctx context.Context) (NITZInfo, error) {
 
 // WatchNITZ streams Network Identity and Time Zone notifications until ctx is done.
 func (c *Client) WatchNITZ(ctx context.Context) (<-chan NITZInfo, error) {
-	results, err := c.WatchNITZResults(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return watchValues(ctx, results), nil
+	return watchValues(ctx, c.WatchNITZResults)
 }
 
 // WatchNITZResults streams Network Identity and Time Zone notifications and
 // reports receiver or payload errors through the terminal result.
 func (c *Client) WatchNITZResults(ctx context.Context) (<-chan WatchResult[NITZInfo], error) {
-	indications, err := c.watchIndicationResults(ctx, ServiceMSVoiceExtensions, CIDMSVoiceExtensionsNITZ, "watching MBIM NITZ notifications")
-	if err != nil {
-		return nil, err
-	}
-	return watchDecoded(ctx, indications, func(data []byte) (NITZInfo, error) {
+	return watchDecoded(ctx, c, ServiceMSVoiceExtensions, CIDMSVoiceExtensionsNITZ, "watching MBIM NITZ notifications", func(data []byte) (NITZInfo, error) {
 		info := NITZInfo{MBIMExVersion: nitzVersion(c.mbimExVersion)}
 		if err := info.UnmarshalBinary(data); err != nil {
 			return NITZInfo{}, err
 		}
 		return info, nil
-	}), nil
+	})
 }
 
 func nitzVersion(version uint16) uint16 {

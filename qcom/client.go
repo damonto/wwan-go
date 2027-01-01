@@ -27,8 +27,10 @@ var proxyServiceTransactions [256]atomic.Uint32
 // Client owns a QMI transport and every QMUX client ID allocated through it.
 // Closing Client invalidates any stateful session created from it.
 type Client struct {
-	// mu serializes transport requests and endpoint ownership.
+	// mu protects endpoint ownership and transaction IDs. A service stays
+	// reserved while a multiplexed transport waits outside this lock.
 	mu                 contextMutex
+	activeServices     map[ServiceType]chan struct{}
 	transport          Transport
 	clientIDs          map[ServiceType]uint8
 	allocatedClientIDs map[allocatedClientID]struct{}
@@ -38,12 +40,11 @@ type Client struct {
 	ctlTxn             uint8
 	closed             bool
 
-	// Close must be able to interrupt I/O while a request owns mu.
 	lifecycleMu sync.Mutex
+	lifetime    context.Context
+	cancel      context.CancelFunc
+	requests    sync.WaitGroup
 	closeOnce   sync.Once
-	closing     bool
-	closeSignal chan struct{}
-	requestStop context.CancelFunc
 	closeErr    error
 
 	slot        uint8
@@ -120,6 +121,7 @@ func NewClient(transport Transport, opts ...Option) (*Client, error) {
 func (c *Client) Close() error {
 	c.closeOnce.Do(func() {
 		c.startClose()
+		c.requests.Wait()
 		c.mu.Lock()
 		defer c.mu.Unlock()
 
@@ -183,17 +185,24 @@ func (c *Client) releaseClientIDs(ctx context.Context) error {
 	return result
 }
 
-// closingSignal also works for clients initialized without NewClient.
-func (c *Client) closingSignal() <-chan struct{} {
+func (c *Client) lifetimeLocked() context.Context {
+	if c.lifetime == nil {
+		c.lifetime, c.cancel = context.WithCancel(context.Background())
+	}
+	return c.lifetime
+}
+
+func (c *Client) lifetimeContext() context.Context {
 	c.lifecycleMu.Lock()
 	defer c.lifecycleMu.Unlock()
-	if c.closeSignal == nil {
-		c.closeSignal = make(chan struct{})
-		if c.closing {
-			close(c.closeSignal)
-		}
-	}
-	return c.closeSignal
+	return c.lifetimeLocked()
+}
+
+func subscriptionContext(parent, lifetime context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	stopOnClose := context.AfterFunc(lifetime, cancel)
+	context.AfterFunc(ctx, func() { stopOnClose() })
+	return ctx, cancel
 }
 
 // A closed transport unblocks readers but cannot unblock a watcher that
@@ -203,70 +212,51 @@ func sendWatch[T any](ctx context.Context, c *Client, out chan<- T, value T) boo
 	case out <- value:
 		return true
 	case <-ctx.Done():
-	case <-c.closingSignal():
+	case <-c.lifetimeContext().Done():
 	}
 	return false
 }
 
-// startClose rejects new requests before waiting for the request mutex. The
-// separate lifecycle lock lets Close cancel a request that currently owns mu.
 func (c *Client) startClose() {
 	c.lifecycleMu.Lock()
-	if c.closing {
-		c.lifecycleMu.Unlock()
-		return
-	}
-	c.closing = true
-	if c.closeSignal != nil {
-		close(c.closeSignal)
-	}
-	stop := c.requestStop
-	c.lifecycleMu.Unlock()
-
-	if stop != nil {
-		stop()
-	}
+	defer c.lifecycleMu.Unlock()
+	c.lifetimeLocked()
+	c.cancel()
 }
 
 // isOpenLocked reports whether callers may start transport work. c.mu must be
 // held so transport and closed are read consistently with Close.
 func (c *Client) isOpenLocked() bool {
-	if c.closed || c.transport == nil {
-		return false
-	}
-
-	c.lifecycleMu.Lock()
-	defer c.lifecycleMu.Unlock()
-	return !c.closing
+	return !c.closed && c.transport != nil && c.lifetimeContext().Err() == nil
 }
 
-// beginRequest registers the one request serialized by c.mu so Close can
-// cancel ordinary work before waiting for c.mu itself. Ownership transactions,
-// such as allocating a CID, finish under their own short timeout so a canceled
-// caller cannot orphan a resource that the modem already created.
-func (c *Client) beginRequest(ctx context.Context, cancelOnClose bool) (context.Context, func(), error) {
+// Close drains admitted transport calls before releasing client IDs.
+func (c *Client) admitRequest() (context.Context, error) {
 	c.lifecycleMu.Lock()
-	if c.closing {
-		c.lifecycleMu.Unlock()
-		return nil, nil, errClientClosed
+	defer c.lifecycleMu.Unlock()
+	lifetime := c.lifetimeLocked()
+	if lifetime.Err() != nil {
+		return nil, errClientClosed
 	}
-	requestCtx := ctx
-	var stop context.CancelFunc
-	if cancelOnClose {
-		requestCtx, stop = context.WithCancel(ctx)
-	}
-	c.requestStop = stop
-	c.lifecycleMu.Unlock()
+	c.requests.Add(1)
+	return lifetime, nil
+}
 
-	finish := func() {
-		if stop != nil {
-			stop()
-		}
-		c.lifecycleMu.Lock()
-		c.requestStop = nil
-		c.lifecycleMu.Unlock()
+func (c *Client) beginRequest(ctx context.Context, cancelOnClose bool) (context.Context, func(), error) {
+	lifetime, err := c.admitRequest()
+	if err != nil {
+		return nil, nil, err
 	}
-	return requestCtx, finish, nil
+	if !cancelOnClose {
+		return ctx, c.requests.Done, nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(lifetime, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+		c.requests.Done()
+	}, nil
 }
 
 func boundQMIService(transport Transport) (ServiceType, bool) {

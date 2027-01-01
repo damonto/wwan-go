@@ -48,14 +48,6 @@ the returned modem when done. Auto mode tries the proxy first and falls back
 to direct access only if the proxy connection fails. Use `modem.AccessProxy`
 or `modem.AccessDirect` to select the transport explicitly.
 
-Use `errors.Is` and `errors.As` to inspect the cause of an operation's error.
-For example, `errors.Is(err, modem.ErrPortChanged)` detects when a discovered
-port's protocol or driver has changed by the time you call `modem.Open`.
-
-If `ListMessages` encounters malformed records, it returns the readable
-messages alongside a `*modem.MessageListError`. The error text shows the first
-failure and how many others occurred. Its `Errors` field holds every failure.
-
 ## Protocol and SIM packages
 
 | Package | Use |
@@ -78,6 +70,11 @@ runtime.
 Use `qcom.Call(ctx, client, &nas.GetServingSystemRequest{})` to query the
 serving network on an open QMI client. The [service index](qcom/idl/SERVICES.md)
 lists the supported messages for each service.
+
+On QMUX and QRTR, requests on established services can wait for responses
+independently. An established QRTR service stays available during discovery
+of another service. Requests on the same service run serially. WDS session
+starts submitted in one batch are written in batch order.
 
 ## License
 

@@ -45,6 +45,41 @@ type serviceBinding struct {
 	socket  ServiceEndpoint
 }
 
+// lockService returns with mu held. The reservation spans response waits,
+// CID changes and retries, including when the modem reuses a numeric CID.
+func (c *Client) lockService(ctx context.Context, service ServiceType) (func(), error) {
+	for {
+		if err := c.mu.LockContext(ctx); err != nil {
+			return nil, err
+		}
+		if !c.isOpenLocked() {
+			c.mu.Unlock()
+			return nil, errClientClosed
+		}
+		if busy := c.activeServices[service]; busy != nil {
+			c.mu.Unlock()
+			select {
+			case <-busy:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-c.lifetimeContext().Done():
+				return nil, errClientClosed
+			}
+		}
+		if c.activeServices == nil {
+			c.activeServices = make(map[ServiceType]chan struct{})
+		}
+		done := make(chan struct{})
+		c.activeServices[service] = done
+		return func() {
+			delete(c.activeServices, service)
+			close(done)
+			c.mu.Unlock()
+		}, nil
+	}
+}
+
 func (c *Client) bindLocked(ctx context.Context, service ServiceType) (serviceBinding, error) {
 	b := serviceBinding{service: service}
 	if service == ctl.Service {
@@ -56,6 +91,8 @@ func (c *Client) bindLocked(ctx context.Context, service ServiceType) (serviceBi
 			return b, err
 		}
 		defer finish()
+		c.mu.Unlock()
+		defer c.mu.Lock()
 		b.socket, err = tr.BindService(ctx, service)
 		return b, err
 	}
@@ -79,13 +116,11 @@ func (c *Client) exchange(ctx context.Context, req Request, indication *MessageI
 	if req.Service == ctl.Service && (req.MessageID == ctl.MessageGetClientID || req.MessageID == ctl.MessageReleaseClientID) {
 		return Response{}, nil, errors.New("QMI client IDs are managed by Client")
 	}
-	if err := c.mu.LockContext(ctx); err != nil {
+	unlock, err := c.lockService(ctx, req.Service)
+	if err != nil {
 		return Response{}, nil, err
 	}
-	defer c.mu.Unlock()
-	if !c.isOpenLocked() {
-		return Response{}, nil, errClientClosed
-	}
+	defer unlock()
 	var stale error
 	for {
 		binding, err := c.bindLocked(ctx, req.Service)
@@ -98,7 +133,7 @@ func (c *Client) exchange(ctx context.Context, req Request, indication *MessageI
 		var input <-chan Indication
 		var cancel context.CancelFunc
 		if indication != nil {
-			input, cancel, err = binding.subscribe(ctx, c.transport, *indication)
+			input, cancel, err = c.subscribeLocked(ctx, binding, *indication)
 			if err != nil {
 				return Response{}, nil, err
 			}
@@ -114,16 +149,29 @@ func (c *Client) exchange(ctx context.Context, req Request, indication *MessageI
 	}
 }
 
-// The caller's context owns a successful stream. On retry, stop only the
-// rejected attempt before another allocation can reuse its numeric CID.
-func (b serviceBinding) subscribe(ctx context.Context, tr Transport, id MessageID) (<-chan Indication, context.CancelFunc, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	input, err := b.indications(ctx, tr, id)
+// The stream lasts until caller cancellation or client shutdown. On retry,
+// stop the rejected attempt before another allocation can reuse its CID.
+func (c *Client) subscribeLocked(ctx context.Context, binding serviceBinding, id MessageID) (<-chan Indication, context.CancelFunc, error) {
+	lifetime, err := c.admitRequest()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer c.requests.Done()
+	ctx, cancel := subscriptionContext(ctx, lifetime)
+	input, err := c.indicationsLocked(ctx, binding, id)
 	if err != nil {
 		cancel()
 		return nil, nil, err
 	}
 	return input, cancel, nil
+}
+
+// The caller holds the service reservation and keeps the transport alive during setup.
+func (c *Client) indicationsLocked(ctx context.Context, binding serviceBinding, id MessageID) (<-chan Indication, error) {
+	tr := c.transport
+	c.mu.Unlock()
+	defer c.mu.Lock()
+	return binding.indications(ctx, tr, id)
 }
 
 // Only an explicit negative result makes retry safe. A revocation may have
@@ -134,11 +182,7 @@ func (c *Client) exchangeLocked(ctx context.Context, b serviceBinding, req Reque
 	if req.Timeout == 0 {
 		req.Timeout = DefaultRequestTimeout
 	}
-	do := c.transport.Do
-	if b.socket != nil {
-		do = b.socket.Do
-	}
-	resp, err := c.doRequestOn(ctx, req, do)
+	resp, err := c.doRequestOn(ctx, req, b.socket)
 	if err != nil {
 		if errors.Is(err, ErrClientIDRevoked) {
 			c.invalidateClientIDLocked(b.service, b.cid)
@@ -153,18 +197,20 @@ func (c *Client) exchangeLocked(ctx context.Context, b serviceBinding, req Reque
 // ServiceIndications subscribes locally on the same endpoint used by Exchange.
 // Cancel ctx to unsubscribe. No modem event registration is changed.
 func (c *Client) ServiceIndications(ctx context.Context, service ServiceType, id MessageID) (<-chan Indication, error) {
-	tr, err := c.indicationTransportContext(ctx)
+	unlock, err := c.lockService(ctx, service)
 	if err != nil {
 		return nil, err
 	}
-	var cid uint8
-	if service != ctl.Service {
-		cid, err = c.serviceClientID(ctx, service)
-		if err != nil {
-			return nil, err
-		}
+	defer unlock()
+	if _, ok := c.transport.(IndicationTransport); !ok {
+		return nil, errors.New("QMI transport does not support indications")
 	}
-	return tr.Indications(ctx, service, cid, id)
+	binding, err := c.bindLocked(ctx, service)
+	if err != nil {
+		return nil, err
+	}
+	stream, _, err := c.subscribeLocked(ctx, binding, id)
+	return stream, err
 }
 
 // operationResult waits for a single untagged result sharing the command ID.
@@ -179,7 +225,7 @@ func (c *Client) operationResult(ctx context.Context, req Request) (tlv.TLVs, er
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-c.closingSignal():
+	case <-c.lifetimeContext().Done():
 		return nil, errClientClosed
 	case event, ok := <-events:
 		if !ok {

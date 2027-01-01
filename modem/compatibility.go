@@ -196,7 +196,7 @@ func applyStaticCompatibility(device Device) Device {
 	for i := range device.Ports {
 		port := &device.Ports[i]
 		// Kernel-confirmed control protocols and network ports are authoritative.
-		if (port.Type != PortUnknown && port.Type != PortAT) || port.Subsystem != "tty" || !port.USB.Valid {
+		if (port.Type != PortUnknown && port.Type != PortAT) || kernelSubsystem(port.Subsystem) != subsystemTTY || !port.USB.Valid {
 			continue
 		}
 		rule, ok := matchUSBPortRule(device.USB, port.USB.Number)

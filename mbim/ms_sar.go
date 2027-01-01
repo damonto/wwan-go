@@ -296,27 +296,19 @@ func (c *Client) ReadTransmissionStatus(ctx context.Context) (TransmissionStatus
 
 // WatchTransmissionStatus streams SAR transmission status notifications until ctx is done.
 func (c *Client) WatchTransmissionStatus(ctx context.Context) (<-chan TransmissionStatusInfo, error) {
-	results, err := c.WatchTransmissionStatusResults(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return watchValues(ctx, results), nil
+	return watchValues(ctx, c.WatchTransmissionStatusResults)
 }
 
 // WatchTransmissionStatusResults streams SAR transmission status
 // notifications and reports receiver or payload errors through the terminal result.
 func (c *Client) WatchTransmissionStatusResults(ctx context.Context) (<-chan WatchResult[TransmissionStatusInfo], error) {
-	indications, err := c.watchIndicationResults(ctx, ServiceMSSAR, CIDMSSARTransmissionStatus, "watching MBIM SAR transmission notifications")
-	if err != nil {
-		return nil, err
-	}
-	return watchDecoded(ctx, indications, func(data []byte) (TransmissionStatusInfo, error) {
+	return watchDecoded(ctx, c, ServiceMSSAR, CIDMSSARTransmissionStatus, "watching MBIM SAR transmission notifications", func(data []byte) (TransmissionStatusInfo, error) {
 		var info TransmissionStatusInfo
 		if err := info.UnmarshalBinary(data); err != nil {
 			return TransmissionStatusInfo{}, err
 		}
 		return info, nil
-	}), nil
+	})
 }
 
 func validateSARControlMode(mode SARControlMode) error {

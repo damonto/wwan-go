@@ -3,6 +3,7 @@ package ssc_test
 import (
 	"bytes"
 	"encoding/binary"
+	"reflect"
 	"testing"
 
 	"github.com/damonto/wwan-go/qcom/idl/ssc"
@@ -54,9 +55,14 @@ func TestSSCControlResponseUnmarshalTLVs(t *testing.T) {
 	tests := []struct {
 		name      string
 		tlvs      tlv.TLVs
+		want      ssc.ControlResponse
 		wantError bool
 	}{
-		{name: "all fields", tlvs: tlv.TLVs{tlv.Bytes(0x10, clientID), tlv.Uint(0x11, uint32(9))}},
+		{
+			name: "all fields",
+			tlvs: tlv.TLVs{tlv.Bytes(0x10, clientID), tlv.Uint(0x11, uint32(9))},
+			want: ssc.ControlResponse{ClientID: new(uint64(0x0102030405060708)), Response: new(uint32(9))},
+		},
 		{name: "optional fields absent"},
 		{name: "client ID truncated", tlvs: tlv.TLVs{tlv.Bytes(0x10, make([]byte, 7))}, wantError: true},
 		{name: "client ID trailing byte", tlvs: tlv.TLVs{tlv.Bytes(0x10, make([]byte, 9))}, wantError: true},
@@ -70,8 +76,8 @@ func TestSSCControlResponseUnmarshalTLVs(t *testing.T) {
 			if (err != nil) != tt.wantError {
 				t.Fatalf("UnmarshalTLVs() error = %v, wantError %v", err, tt.wantError)
 			}
-			if tt.name == "all fields" && (got.ClientID == nil || *got.ClientID != 0x0102030405060708 || got.Response == nil || *got.Response != 9) {
-				t.Fatalf("UnmarshalTLVs() = %+v, want all fields", got)
+			if err == nil && !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("UnmarshalTLVs() = %+v, want %+v", got, tt.want)
 			}
 		})
 	}
@@ -84,9 +90,14 @@ func TestSSCReportUnmarshalTLVs(t *testing.T) {
 	tests := []struct {
 		name      string
 		tlvs      tlv.TLVs
+		want      ssc.ReportSmallIndication
 		wantError bool
 	}{
-		{name: "report", tlvs: tlv.TLVs{tlv.Bytes(0x01, clientID), tlv.Bytes(0x02, data)}},
+		{
+			name: "report",
+			tlvs: tlv.TLVs{tlv.Bytes(0x01, clientID), tlv.Bytes(0x02, data)},
+			want: ssc.ReportSmallIndication{ClientID: 7, Data: []byte{1, 2, 3}},
+		},
 		{name: "client ID missing", tlvs: tlv.TLVs{tlv.Bytes(0x02, data)}, wantError: true},
 		{name: "client ID trailing byte", tlvs: tlv.TLVs{tlv.Bytes(0x01, make([]byte, 9)), tlv.Bytes(0x02, data)}, wantError: true},
 		{name: "data missing", tlvs: tlv.TLVs{tlv.Bytes(0x01, clientID)}, wantError: true},
@@ -100,8 +111,8 @@ func TestSSCReportUnmarshalTLVs(t *testing.T) {
 			if (err != nil) != tt.wantError {
 				t.Fatalf("UnmarshalTLVs() error = %v, wantError %v", err, tt.wantError)
 			}
-			if tt.name == "report" && (got.ClientID != 7 || len(got.Data) != 3 || got.Data[2] != 3) {
-				t.Fatalf("UnmarshalTLVs() = %+v, want decoded report", got)
+			if err == nil && !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("UnmarshalTLVs() = %+v, want %+v", got, tt.want)
 			}
 		})
 	}

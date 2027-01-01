@@ -132,13 +132,9 @@ func (c *Client) networkDenylist(ctx context.Context, kind CommandType, data []b
 
 // WatchNetworkDenylistResults decodes changes in denylist state and reports receiver errors.
 func (c *Client) WatchNetworkDenylistResults(ctx context.Context) (<-chan WatchResult[NetworkDenylistInfo], error) {
-	indications, err := c.watchIndicationResults(ctx, ServiceMSBasicConnectExtensions, CIDMSNetworkDenylist, "watching MBIM network denylist")
-	if err != nil {
-		return nil, err
-	}
-	return watchDecoded(ctx, indications, func(data []byte) (NetworkDenylistInfo, error) {
+	return watchDecoded(ctx, c, ServiceMSBasicConnectExtensions, CIDMSNetworkDenylist, "watching MBIM network denylist", func(data []byte) (NetworkDenylistInfo, error) {
 		var info NetworkDenylistInfo
 		err := info.UnmarshalBinary(data)
 		return info, err
-	}), nil
+	})
 }

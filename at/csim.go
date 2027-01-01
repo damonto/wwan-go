@@ -84,8 +84,8 @@ func (r *CSIMResponse) UnmarshalText(text []byte) error {
 	raw := string(text)
 	for line := range strings.SplitSeq(raw, "\n") {
 		line = strings.TrimSpace(line)
-		if body, ok := strings.CutPrefix(line, "+CSIM:"); ok {
-			return r.unmarshalBody(strings.TrimSpace(body), false)
+		if kind, body := parseResponseLine(line); kind == responseCSIM {
+			return r.unmarshalBody(body, false)
 		}
 	}
 

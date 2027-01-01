@@ -20,7 +20,7 @@ func TestDiscoverQCOMSoC(t *testing.T) {
 	}{
 		{
 			name:    "BAM-DMUX maps dev_port to SIO",
-			driver:  bamDMUXDriverName,
+			driver:  "bam-dmux",
 			devPort: intPointer(3),
 			want: QMIEndpoint{
 				Type:            QMIEndpointBAMDMUX,
@@ -31,7 +31,7 @@ func TestDiscoverQCOMSoC(t *testing.T) {
 		},
 		{
 			name:    "IPA uses embedded endpoint",
-			driver:  ipaDriverName,
+			driver:  "ipa",
 			want:    QMIEndpoint{Type: QMIEndpointEmbedded, InterfaceNumber: 1},
 			wantNet: "rmnet_ipa0",
 		},
@@ -43,7 +43,7 @@ func TestDiscoverQCOMSoC(t *testing.T) {
 			sysRoot := filepath.Join(root, "sys")
 			devRoot := filepath.Join(root, "dev")
 			modemPath := filepath.Join(sysRoot, "devices", "platform", "soc", "modem")
-			addPlatformDriverLink(t, sysRoot, modemPath, qcomSoCDriverName)
+			addPlatformDriverLink(t, sysRoot, modemPath, "qcom-q6v5-mss")
 			addQCOMRPMsgFixture(t, sysRoot, modemPath, "rpmsg0", "DATA5_CNTL")
 			addQCOMRPMsgFixture(t, sysRoot, modemPath, "rpmsg1", "DATA5")
 			addQCOMRPMsgFixture(t, sysRoot, modemPath, "rpmsg2", "DATA40_CNTL")
@@ -109,7 +109,7 @@ func TestQCOMSoCEndpointRejectsInvalidBAMDMUXPort(t *testing.T) {
 					t.Fatalf("writing dev_port %q: %v", tt.value, err)
 				}
 			}
-			if _, err := qcomSoCEndpoint(sysPath, bamDMUXDriverName); err == nil {
+			if _, err := qcomSoCEndpoint(sysPath, driverBAMDMUX); err == nil {
 				t.Fatal("qcomSoCEndpoint() error = nil, want error")
 			}
 		})
@@ -131,10 +131,10 @@ func TestDiscoverQCOMSoCSkipsInvalidBAMDMUXPort(t *testing.T) {
 			sysRoot := filepath.Join(root, "sys")
 			devRoot := filepath.Join(root, "dev")
 			modemPath := filepath.Join(sysRoot, "devices", "platform", "soc", "modem")
-			addPlatformDriverLink(t, sysRoot, modemPath, qcomSoCDriverName)
+			addPlatformDriverLink(t, sysRoot, modemPath, "qcom-q6v5-mss")
 			addQCOMRPMsgFixture(t, sysRoot, modemPath, "rpmsg0", "DATA5_CNTL")
-			addQCOMNetworkFixture(t, sysRoot, modemPath, "rmnet_bad", bamDMUXDriverName, tt.badDevPort)
-			addQCOMNetworkFixture(t, sysRoot, modemPath, "rmnet_good", bamDMUXDriverName, intPointer(2))
+			addQCOMNetworkFixture(t, sysRoot, modemPath, "rmnet_bad", "bam-dmux", tt.badDevPort)
+			addQCOMNetworkFixture(t, sysRoot, modemPath, "rmnet_good", "bam-dmux", intPointer(2))
 
 			devices, err := discover(context.Background(), discoveryConfig{sysRoot: sysRoot, devRoot: devRoot})
 			if err != nil {

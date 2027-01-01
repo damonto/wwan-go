@@ -24,12 +24,11 @@ func primarySIMApplication(status qcom.CardStatus) (qcom.Card, qcom.CardApplicat
 }
 
 func simPINStatus(status qcom.CardStatus) contract.SIMPINStatus {
-	result := contract.SIMPINStatus{Lock: contract.SIMLockUnknown}
 	card, app, ok := primarySIMApplication(status)
 	if !ok {
-		return result
+		return contract.SIMPINStatus{}
 	}
-	result.Supported = true
+	result := contract.SIMPINStatus{Supported: true}
 	state, pin, puk := app.PIN1State, app.PIN1Retries, app.PUK1Retries
 	if app.UPINReplacesPIN1 != 0 {
 		state, pin, puk = card.UPINState, card.UPINRetries, card.UPUKRetries
@@ -96,9 +95,13 @@ func pinOperationError(result qcom.PINOperationResult, err error) error {
 	if err == nil {
 		return nil
 	}
-	status := contract.SIMPINStatus{Supported: true, Lock: contract.SIMLockUnknown,
-		PINRetries: uint32(result.VerifyRetries), PUKRetries: uint32(result.UnblockRetries),
-		PINRetriesKnown: result.RetriesKnown, PUKRetriesKnown: result.RetriesKnown}
+	status := contract.SIMPINStatus{
+		Supported:       true,
+		PINRetries:      uint32(result.VerifyRetries),
+		PINRetriesKnown: result.RetriesKnown,
+		PUKRetries:      uint32(result.UnblockRetries),
+		PUKRetriesKnown: result.RetriesKnown,
+	}
 	var reason error
 	switch {
 	case errors.Is(err, qcom.QMIErrorPINAlwaysBlocked):

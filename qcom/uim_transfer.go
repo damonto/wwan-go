@@ -14,14 +14,12 @@ import (
 // the modem sends them before the response containing their token.
 func (c *Client) uimTransfer(ctx context.Context, id MessageID, requests []tlv.TLVs) (UIMTransparentReadResult, error) {
 	var result UIMTransparentReadResult
-	if err := c.mu.LockContext(ctx); err != nil {
+	unlock, err := c.lockService(ctx, uim.Service)
+	if err != nil {
 		return result, err
 	}
-	defer c.mu.Unlock()
-	if !c.isOpenLocked() {
-		return result, errClientClosed
-	}
-	cid, err := c.serviceClientIDLocked(ctx, uim.Service)
+	defer unlock()
+	binding, err := c.bindLocked(ctx, uim.Service)
 	if err != nil {
 		return result, err
 	}
@@ -41,8 +39,8 @@ func (c *Client) uimTransfer(ctx context.Context, id MessageID, requests []tlv.T
 		indID = uim.MessageReadBERTLVLong
 	}
 	var chunks <-chan Indication
-	if tr, ok := c.transport.(IndicationTransport); ok {
-		chunks, err = tr.Indications(ctx, uim.Service, cid, indID)
+	if _, ok := c.transport.(IndicationTransport); ok || binding.socket != nil {
+		chunks, err = c.indicationsLocked(ctx, binding, indID)
 		if err != nil {
 			return result, fmt.Errorf("subscribing to UIM response chunks: %w", err)
 		}
@@ -52,10 +50,10 @@ func (c *Client) uimTransfer(ctx context.Context, id MessageID, requests []tlv.T
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		resp, err = c.transport.Do(ctx, Request{
-			Service: uim.Service, ClientID: cid, TransactionID: c.nextTransactionID(uim.Service),
+		resp, err = c.transactLocked(ctx, Request{
+			Service: uim.Service, ClientID: binding.cid, TransactionID: c.nextTransactionID(uim.Service),
 			MessageID: id, TLVs: fields, Timeout: DefaultRequestTimeout,
-		})
+		}, binding.socket)
 		if err != nil {
 			return result, err
 		}
@@ -72,6 +70,8 @@ func (c *Client) uimTransfer(ctx context.Context, id MessageID, requests []tlv.T
 			}
 		}
 	}
+	c.mu.Unlock()
+	defer c.mu.Lock()
 	return decodeUIMTransfer(ctx, id, resp, chunks)
 }
 

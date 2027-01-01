@@ -134,13 +134,11 @@ func (c *Client) startNASIncrementalNetworkScan(
 	clientID uint8,
 	tlvs tlv.TLVs,
 ) (uint16, Response, error) {
-	if err := c.mu.LockContext(ctx); err != nil {
+	unlock, err := c.lockService(ctx, nas.Service)
+	if err != nil {
 		return 0, Response{}, err
 	}
-	defer c.mu.Unlock()
-	if !c.isOpenLocked() {
-		return 0, Response{}, errClientClosed
-	}
+	defer unlock()
 	transactionID := c.nextTransactionID(nas.Service)
 	resp, err := c.doRequest(ctx, Request{
 		Service:       nas.Service,

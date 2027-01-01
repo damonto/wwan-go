@@ -61,13 +61,13 @@ func TestInternetSessionDisconnectFailure(t *testing.T) {
 			if err := s.Disconnect(t.Context()); !errors.Is(err, mbimproto.StatusNoDeviceSupport) {
 				t.Fatalf("Disconnect = %v", err)
 			}
-			if (b.slots[id] == sessionReserved) != tt.connected || s.Info().Connected != tt.connected {
+			if (b.allocation.slot(id).owner == b) != tt.connected || s.Info().Connected != tt.connected {
 				t.Fatal("unexpected reservation or connection state after Disconnect")
 			}
 			if err := s.Close(); !errors.Is(err, tt.wantCloseErr) {
 				t.Fatalf("Close = %v", err)
 			}
-			if s.Info().Connected || b.slots[id] != 0 {
+			if s.Info().Connected || b.allocation.slot(id).owner != nil {
 				t.Fatal("Close retained a local session")
 			}
 			client.states = map[uint32]mbimproto.ActivationState{id: mbimproto.ActivationStateActivated}
@@ -78,7 +78,7 @@ func TestInternetSessionDisconnectFailure(t *testing.T) {
 			if _, err := b.reserveSession(t.Context(), client, &id, internetSession); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.Close(); err != nil || b.slots[id] != sessionReserved {
+			if err := s.Close(); err != nil || b.allocation.slot(id).owner != b {
 				t.Fatalf("repeated Close affected the new reservation: %v", err)
 			}
 			b.releaseSession(id)

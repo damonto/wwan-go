@@ -20,24 +20,26 @@ import (
 // wire bytes independent of both the generator and the shared codec.
 func TestSupplementalMessages(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		message idl.TLVCodec
-		want    []byte
+		name         string
+		message      idl.TLVCodec
+		want         []byte
+		rawLastField bool
 	}{
 		{
-			"CTL path without length prefix",
-			&ctl.InternalProxyOpenRequest{DevicePath: "/dev/x"},
-			[]byte{1, 6, 0, '/', 'd', 'e', 'v', '/', 'x'},
+			name:         "CTL path without length prefix",
+			message:      &ctl.InternalProxyOpenRequest{DevicePath: "/dev/x"},
+			want:         []byte{1, 6, 0, '/', 'd', 'e', 'v', '/', 'x'},
+			rawLastField: true,
 		},
 		{
-			"WDA hardware",
-			&wda.GetEthernetConfigResponse{HardwareConfig: new(uint32(0x1234))},
-			[]byte{2, 4, 0, 0, 0, 0, 0, 16, 4, 0, 0x34, 0x12, 0, 0},
+			name:    "WDA hardware",
+			message: &wda.GetEthernetConfigResponse{HardwareConfig: new(uint32(0x1234))},
+			want:    []byte{2, 4, 0, 0, 0, 0, 0, 16, 4, 0, 0x34, 0x12, 0, 0},
 		},
-		{"OMA explicit zero", &oma.StartSessionRequest{SessionType: new(uint8)}, []byte{16, 1, 0, 0}},
+		{name: "OMA explicit zero", message: &oma.StartSessionRequest{SessionType: new(uint8)}, want: []byte{16, 1, 0, 0}},
 		{
-			"PDS tracking",
-			&pds.SetDefaultTrackingSessionRequest{
+			name: "PDS tracking",
+			message: &pds.SetDefaultTrackingSessionRequest{
 				Info: pds.SetDefaultTrackingSessionRequestInfoType{
 					SessionOperation:    1,
 					PositionDataTimeout: 2,
@@ -45,23 +47,23 @@ func TestSupplementalMessages(t *testing.T) {
 					AccuracyThreshold:   10,
 				},
 			},
-			[]byte{1, 10, 0, 1, 2, 0x34, 0x12, 0, 0, 10, 0, 0, 0},
+			want: []byte{1, 10, 0, 1, 2, 0x34, 0x12, 0, 0, 10, 0, 0, 0},
 		},
-		{"SSC two-byte count", &ssc.ControlRequest{Data: []byte{1, 2, 3}}, []byte{1, 5, 0, 3, 0, 1, 2, 3}},
+		{name: "SSC two-byte count", message: &ssc.ControlRequest{Data: []byte{1, 2, 3}}, want: []byte{1, 5, 0, 3, 0, 1, 2, 3}},
 		{
-			"LOC network order address and little endian port",
-			&loc.SetServerRequest{
+			name: "LOC network order address and little endian port",
+			message: &loc.SetServerRequest{
 				ServerType: 1,
 				IPv6: &loc.SetServerRequestIPv6Type{
 					IPv6Address: [16]byte{0x20, 1, 0xd, 0xb8, 15: 1},
 					IPv6Port:    0x1234,
 				},
 			},
-			[]byte{1, 4, 0, 1, 0, 0, 0, 17, 20, 0, 0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0x34, 0x12, 0, 0},
+			want: []byte{1, 4, 0, 1, 0, 0, 0, 17, 20, 0, 0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0x34, 0x12, 0, 0},
 		},
 		{
-			"DMS fixed unique ID and nested string",
-			&dms.SetFirmwarePreferenceRequest{
+			name: "DMS fixed unique ID and nested string",
+			message: &dms.SetFirmwarePreferenceRequest{
 				List: []dms.SetFirmwarePreferenceRequestListType{
 					{
 						Type:     1,
@@ -70,12 +72,12 @@ func TestSupplementalMessages(t *testing.T) {
 					},
 				},
 			},
-			[]byte{1, 21, 0, 1, 1, 0xa, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xf, 2, 'A', 'B'},
+			want: []byte{1, 21, 0, 1, 1, 0xa, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xf, 2, 'A', 'B'},
 		},
 		{
-			"DMS maximum without download list",
-			&dms.SetFirmwarePreferenceResponse{MaximumBuildIDLength: new(uint8(80))},
-			[]byte{2, 4, 0, 0, 0, 0, 0, 16, 1, 0, 80},
+			name:    "DMS maximum without download list",
+			message: &dms.SetFirmwarePreferenceResponse{MaximumBuildIDLength: new(uint8(80))},
+			want:    []byte{2, 4, 0, 0, 0, 0, 0, 16, 1, 0, 80},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -90,8 +92,8 @@ func TestSupplementalMessages(t *testing.T) {
 			if err := tc.message.UnmarshalTLVs(fields); err != nil {
 				t.Fatal(err)
 			}
-			last := fields[len(fields)-1]
-			if tc.name != "CTL path without length prefix" {
+			if !tc.rawLastField {
+				last := fields[len(fields)-1]
 				fields[len(fields)-1] = tlv.Bytes(last.Type, last.Value[:len(last.Value)-1])
 				if err := tc.message.UnmarshalTLVs(fields); err == nil {
 					t.Fatal("accepted truncated field")

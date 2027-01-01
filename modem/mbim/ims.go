@@ -6,7 +6,6 @@ import (
 	"sync"
 
 	mbimproto "github.com/damonto/wwan-go/mbim"
-	"github.com/damonto/wwan-go/modem/contract"
 )
 
 type imsPDN interface {
@@ -32,7 +31,7 @@ func (s *IMSPDNSession) Info() mbimproto.IMSPDNInfo { return s.pdn.Info() }
 func (s *IMSPDNSession) Close() error {
 	s.closeOnce.Do(func() {
 		s.closeErr = s.pdn.Close()
-		s.backend.releaseIMSSession(s.id)
+		s.backend.releaseSession(s.id)
 	})
 	return s.closeErr
 }
@@ -63,26 +62,15 @@ func (b *Backend) openIMSPDN(ctx context.Context, client sessionControl, open fu
 
 	cfg.SessionID, cfg.SessionIDSet = mbimproto.SessionID(id), true
 	pdn, err := open(ctx, cfg)
-	b.sessionMu.Lock()
-	if err == nil {
-		err = ctx.Err()
-	}
-	if err == nil && b.sessionCtx.Err() != nil {
-		err = contract.ErrClosed
-	}
 	if err == nil {
 		session := &IMSPDNSession{backend: b, pdn: pdn, id: id}
-		if b.imsSessions == nil {
-			b.imsSessions = make(map[uint32]*IMSPDNSession)
+		if err = b.trackSession(ctx, id, session); err == nil {
+			return session, nil
 		}
-		b.imsSessions[id] = session
-		b.sessionMu.Unlock()
-		return session, nil
 	}
-	b.sessionMu.Unlock()
 	if pdn != nil {
 		err = errors.Join(err, pdn.Close())
 	}
-	b.releaseIMSSession(id)
+	b.releaseSession(id)
 	return nil, err
 }

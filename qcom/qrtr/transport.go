@@ -82,7 +82,13 @@ type Transport struct {
 
 	mu       sync.Mutex
 	services map[qcom.ServiceType]*serviceTransport
+	opening  *serviceDial
 	closed   bool
+}
+
+type serviceDial struct {
+	done   chan struct{}
+	cancel context.CancelFunc
 }
 
 // New creates a transport bound to a caller-provided UIM connection. It is
@@ -128,6 +134,12 @@ func (t *Transport) Close() error {
 		return errTransportClosed
 	}
 	t.closed = true
+	if dial := t.opening; dial != nil {
+		dial.cancel()
+		t.mu.Unlock()
+		<-dial.done
+		t.mu.Lock()
+	}
 	services := t.services
 	t.services = nil
 	t.mu.Unlock()
@@ -164,38 +176,64 @@ func (t *Transport) endpoint(ctx context.Context, service qcom.ServiceType) (*se
 	if service == ctl.Service {
 		return nil, errors.New("QRTR does not expose the QMI control service")
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	var previous *serviceTransport
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if t.closed {
+			return nil, errTransportClosed
+		}
+		previous = t.services[service]
+		if previous != nil && (t.dialer == nil || !previous.removed()) {
+			return previous, nil
+		}
+		if t.dialer == nil {
+			return nil, fmt.Errorf("QRTR transport is not configured to open service 0x%X", service)
+		}
+		dial := t.opening
+		if dial == nil {
+			break
+		}
+		t.mu.Unlock()
+		select {
+		case <-dial.done:
+		case <-ctx.Done():
+		}
+		t.mu.Lock()
+	}
+	dialCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	t.opening = &serviceDial{done: done, cancel: cancel}
+	delete(t.services, service)
+	t.mu.Unlock()
+	endpoint, err := t.dialService(dialCtx, service, previous)
+	cancel()
+	t.mu.Lock()
+	if err == nil {
+		t.services[service] = endpoint
+	}
+	t.opening = nil
+	close(done)
 	if t.closed {
 		return nil, errTransportClosed
 	}
-	if endpoint := t.services[service]; endpoint != nil {
-		endpoint.mu.Lock()
-		removed := errors.Is(endpoint.readErr, ErrServiceRemoved)
-		endpoint.mu.Unlock()
-		if !removed || t.dialer == nil {
-			return endpoint, nil
-		}
-		delete(t.services, service)
-		if err := endpoint.Close(); err != nil {
+	return endpoint, err
+}
+
+func (t *Transport) dialService(ctx context.Context, service qcom.ServiceType, previous *serviceTransport) (*serviceTransport, error) {
+	if previous != nil {
+		if err := previous.Close(); err != nil {
 			return nil, fmt.Errorf("closing removed QRTR service %#x: %w", service, err)
 		}
 	}
-	if t.dialer == nil {
-		return nil, fmt.Errorf("QRTR transport is not configured to open service 0x%X", service)
-	}
-
 	conn, err := t.dialer.Dial(ctx, service)
 	if err != nil {
 		return nil, fmt.Errorf("opening QRTR service 0x%X: %w", service, err)
 	}
-	endpoint := newServiceTransport(conn, service)
-	t.services[service] = endpoint
-	return endpoint, nil
+	return newServiceTransport(conn, service), nil
 }
 
 type serviceTransport struct {
@@ -211,6 +249,12 @@ type serviceTransport struct {
 	readErr   error
 	done      chan struct{}
 	closed    bool
+}
+
+func (t *serviceTransport) removed() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return errors.Is(t.readErr, ErrServiceRemoved)
 }
 
 func newServiceTransport(conn packetConn, service qcom.ServiceType) *serviceTransport {

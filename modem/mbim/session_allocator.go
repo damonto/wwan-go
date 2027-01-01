@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
+	"io"
+	"sync"
 
+	"github.com/damonto/wwan-go/internal/devicepath"
 	mbimproto "github.com/damonto/wwan-go/mbim"
 	"github.com/damonto/wwan-go/modem/contract"
 )
@@ -41,34 +43,76 @@ const (
 	imsSession
 )
 
-type sessionSlot uint8
+type deviceSessions struct {
+	key   string
+	refs  int
+	gate  chan struct{}
+	mu    sync.Mutex
+	slots map[uint32]sessionSlot
+}
 
-const (
-	sessionReserved sessionSlot = iota + 1
-	// A former IMS slot still needs a modem query before reuse. Keep it
-	// outside Internet recovery even if a modem reports it as Internet.
-	sessionFormerIMS
-)
+type sessionSlot struct {
+	owner *Backend
+	kind  sessionKind
+}
 
-// reserveSession serializes selection and first-use recovery. Releases can
-// proceed during device I/O. A slot released after the snapshot is skipped
-// until the next allocation, so it cannot be mistaken for a stale session.
+var deviceSessionPools = struct {
+	sync.Mutex
+	byPath map[string]*deviceSessions
+}{byPath: make(map[string]*deviceSessions)}
+
+func sessionsForDevice(path string) *deviceSessions {
+	path = devicepath.Key(path)
+	deviceSessionPools.Lock()
+	defer deviceSessionPools.Unlock()
+	if pool := deviceSessionPools.byPath[path]; pool != nil {
+		pool.refs++
+		return pool
+	}
+	pool := &deviceSessions{key: path, refs: 1, gate: make(chan struct{}, 1), slots: make(map[uint32]sessionSlot)}
+	if path != "" {
+		deviceSessionPools.byPath[path] = pool
+	}
+	return pool
+}
+
+func (pool *deviceSessions) detach() {
+	deviceSessionPools.Lock()
+	defer deviceSessionPools.Unlock()
+	pool.refs--
+	if pool.refs == 0 {
+		delete(deviceSessionPools.byPath, pool.key)
+	}
+}
+
+func (pool *deviceSessions) lockAllocation(ctx context.Context) error {
+	select {
+	case pool.gate <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-pool.gate
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (pool *deviceSessions) slot(id uint32) sessionSlot {
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	return pool.slots[id]
+}
+
 func (b *Backend) reserveSession(ctx context.Context, client sessionControl, requested *uint32, kind sessionKind) (uint32, error) {
 	if b.sessionCtx.Err() != nil {
 		return 0, contract.ErrClosed
 	}
-	if err := ctx.Err(); err != nil {
+	pool := b.allocation
+	if err := pool.lockAllocation(ctx); err != nil {
 		return 0, err
 	}
-	select {
-	case b.allocationGate <- struct{}{}:
-		defer func() { <-b.allocationGate }()
-	case <-ctx.Done():
-		return 0, ctx.Err()
-	}
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
+	defer func() { <-pool.gate }()
 	var minimum uint32
 	if kind == imsSession {
 		minimum = 1 // IMS must have its own nonzero session ID.
@@ -89,18 +133,8 @@ func (b *Backend) reserveSession(ctx context.Context, client sessionControl, req
 	if requested != nil {
 		start, end = *requested, *requested+1
 	}
-	b.sessionMu.Lock()
-	slots := maps.Clone(b.slots)
-	b.sessionMu.Unlock()
-	if kind == internetSession && !b.internetSessionsPrepared {
-		if err := cleanupStaleInternetSessions(ctx, client, start, end, slots); err != nil {
-			return 0, err
-		}
-		b.internetSessionsPrepared = true
-	}
-
 	for id := start; id < end; id++ {
-		if slots[id] == sessionReserved {
+		if pool.slot(id).owner != nil {
 			continue
 		}
 		info, err := querySession(ctx, client, id)
@@ -110,18 +144,15 @@ func (b *Backend) reserveSession(ctx context.Context, client sessionControl, req
 		if sessionActive(info) {
 			continue
 		}
-		b.sessionMu.Lock()
-		defer b.sessionMu.Unlock()
+		pool.mu.Lock()
+		defer pool.mu.Unlock()
 		if b.sessionCtx.Err() != nil {
 			return 0, contract.ErrClosed
 		}
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		if b.slots == nil {
-			b.slots = make(map[uint32]sessionSlot)
-		}
-		b.slots[id] = sessionReserved
+		pool.slots[id] = sessionSlot{owner: b, kind: kind}
 		return id, nil
 	}
 	if requested != nil {
@@ -130,24 +161,38 @@ func (b *Backend) reserveSession(ctx context.Context, client sessionControl, req
 	return 0, errors.New("allocating session: no free session IDs")
 }
 
-func cleanupStaleInternetSessions(ctx context.Context, client sessionControl, start, end uint32, slots map[uint32]sessionSlot) error {
-	for id := start; id < end; id++ {
-		if slots[id] != 0 {
-			continue
-		}
-		info, err := querySession(ctx, client, id)
-		if err != nil {
-			return fmt.Errorf("querying session %d before first connection: %w", id, err)
-		}
-		// An IMS or other PDN can belong to the modem or another client.
-		if info.ContextType != mbimproto.ContextTypeInternet || !sessionActive(info) {
-			continue
-		}
-		if err := disconnectInternetSession(ctx, client, id); err != nil {
-			return err
-		}
+// RecoverInternetSession deactivates the specified Internet session left by
+// a previous owner. The caller must establish that the session is abandoned.
+func (b *Backend) RecoverInternetSession(ctx context.Context, id uint32) error {
+	ctx, finish, err := b.beginSessionOpen(ctx)
+	if err != nil {
+		return err
 	}
-	return nil
+	defer finish()
+	return b.recoverInternetSession(ctx, b.client, id)
+}
+
+func (b *Backend) recoverInternetSession(ctx context.Context, client sessionControl, id uint32) error {
+	pool := b.allocation
+	if err := pool.lockAllocation(ctx); err != nil {
+		return err
+	}
+	defer func() { <-pool.gate }()
+	slot := pool.slot(id)
+	if slot.owner != nil {
+		return fmt.Errorf("recovering session %d: ID is in use", id)
+	}
+	info, err := querySession(ctx, client, id)
+	if err != nil {
+		return fmt.Errorf("querying session %d before recovery: %w", id, err)
+	}
+	if !sessionActive(info) {
+		return nil
+	}
+	if slot.kind == imsSession || info.ContextType != mbimproto.ContextTypeInternet {
+		return fmt.Errorf("recovering session %d: not an abandoned Internet context", id)
+	}
+	return disconnectInternetSession(ctx, client, id)
 }
 
 func disconnectInternetSession(ctx context.Context, client sessionControl, id uint32) error {
@@ -167,6 +212,9 @@ func querySession(ctx context.Context, client sessionControl, id uint32) (mbimpr
 	if errors.Is(err, mbimproto.StatusContextNotActivated) {
 		return mbimproto.ConnectInfo{}, nil
 	}
+	if err == nil && info.SessionID != mbimproto.SessionID(id) {
+		return mbimproto.ConnectInfo{}, fmt.Errorf("modem returned session ID %d", info.SessionID)
+	}
 	return info, err
 }
 
@@ -175,15 +223,34 @@ func sessionActive(info mbimproto.ConnectInfo) bool {
 		info.ActivationState != mbimproto.ActivationStateDeactivated
 }
 
-func (b *Backend) releaseSession(id uint32) {
+func (b *Backend) trackSession(ctx context.Context, id uint32, session io.Closer) error {
 	b.sessionMu.Lock()
-	delete(b.slots, id)
-	b.sessionMu.Unlock()
+	defer b.sessionMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if b.sessionCtx.Err() != nil {
+		return contract.ErrClosed
+	}
+	b.sessions[id] = session
+	return nil
 }
 
-func (b *Backend) releaseIMSSession(id uint32) {
+func (b *Backend) releaseSession(id uint32) {
+	pool := b.allocation
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	slot := pool.slots[id]
+	if slot.owner != b {
+		return
+	}
 	b.sessionMu.Lock()
-	b.slots[id] = sessionFormerIMS
-	delete(b.imsSessions, id)
+	delete(b.sessions, id)
 	b.sessionMu.Unlock()
+	if slot.kind == imsSession {
+		// A modem can misreport an active IMS context as Internet after close.
+		pool.slots[id] = sessionSlot{kind: imsSession}
+	} else {
+		delete(pool.slots, id)
+	}
 }

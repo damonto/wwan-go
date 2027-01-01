@@ -20,7 +20,7 @@ func selectNetworkPortFromDevices(devices []Device, controlPort, requested strin
 	ports := networkPortsForControlPort(devices, controlPort)
 	if requested != "" {
 		if len(ports) == 0 {
-			return Port{Type: PortNetwork, Name: requested, Subsystem: "net"}, nil
+			return Port{Type: PortNetwork, Name: requested, Subsystem: string(subsystemNet)}, nil
 		}
 		for _, port := range ports {
 			if port.Name == requested {
@@ -63,7 +63,7 @@ func networkPortsForControlPort(devices []Device, controlPort string) []Port {
 				exact = append(exact, port)
 				continue
 			}
-			if candidate.Bus == BusPlatform && control.Type == PortQMI && isQCOMSoCNetworkPort(port) {
+			if candidate.Bus == BusPlatform && control.Type == PortQMI && isQCOMSoCNetworkDriver(kernelDriver(port.Driver)) {
 				platform = append(platform, port)
 			}
 		}
@@ -80,13 +80,4 @@ func networkPortsForControlPort(devices []Device, controlPort string) []Port {
 		return ports
 	}
 	return nil
-}
-
-func isQCOMSoCNetworkPort(port Port) bool {
-	switch port.Driver {
-	case bamDMUXDriverName, ipaDriverName:
-		return true
-	default:
-		return false
-	}
 }

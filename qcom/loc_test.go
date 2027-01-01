@@ -15,7 +15,7 @@ func TestLOCOperationMode(t *testing.T) {
 	tests := []struct {
 		name       string
 		indication tlv.TLVs
-		want       uint32
+		want       *uint32
 		wantErr    error
 	}{
 		{
@@ -24,7 +24,7 @@ func TestLOCOperationMode(t *testing.T) {
 				tlv.Uint(0x01, uint32(loc.IndicationStatusSuccess)),
 				tlv.Uint(0x10, uint32(loc.OperationModeMsb)),
 			},
-			want: loc.OperationModeMsb,
+			want: new(uint32(loc.OperationModeMsb)),
 		},
 		{
 			name:       "asynchronous failure",
@@ -65,11 +65,14 @@ func TestLOCOperationMode(t *testing.T) {
 			if err != nil {
 				t.Fatalf("LOCOperationMode() error = %v", err)
 			}
-			if tt.name == "mode missing" && got.OperationMode == nil {
+			if tt.want == nil {
+				if got.OperationMode != nil {
+					t.Fatalf("OperationMode = %d, want absent", *got.OperationMode)
+				}
 				return
 			}
-			if got.OperationMode == nil || *got.OperationMode != tt.want {
-				t.Fatalf("LOCOperationMode() = %+v, want %d", got, tt.want)
+			if got.OperationMode == nil || *got.OperationMode != *tt.want {
+				t.Fatalf("LOCOperationMode() = %+v, want %d", got, *tt.want)
 			}
 		})
 	}

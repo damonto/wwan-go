@@ -76,25 +76,17 @@ func (c *Client) ReadProxyVersion(ctx context.Context) (VersionInfo, error) {
 
 // WatchProxyVersion streams MBIM proxy version notifications until ctx is done.
 func (c *Client) WatchProxyVersion(ctx context.Context) (<-chan VersionInfo, error) {
-	results, err := c.WatchProxyVersionResults(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return watchValues(ctx, results), nil
+	return watchValues(ctx, c.WatchProxyVersionResults)
 }
 
 // WatchProxyVersionResults streams MBIM proxy version notifications and
 // reports receiver or payload errors through the terminal result.
 func (c *Client) WatchProxyVersionResults(ctx context.Context) (<-chan WatchResult[VersionInfo], error) {
-	indications, err := c.watchIndicationResults(ctx, ServiceMbimProxyControl, CIDProxyControlVersion, "watching MBIM proxy version notifications")
-	if err != nil {
-		return nil, err
-	}
-	return watchDecoded(ctx, indications, func(data []byte) (VersionInfo, error) {
+	return watchDecoded(ctx, c, ServiceMbimProxyControl, CIDProxyControlVersion, "watching MBIM proxy version notifications", func(data []byte) (VersionInfo, error) {
 		var version VersionInfo
 		if err := version.UnmarshalBinary(data); err != nil {
 			return VersionInfo{}, err
 		}
 		return version, nil
-	}), nil
+	})
 }

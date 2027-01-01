@@ -43,9 +43,9 @@ type clientState struct {
 	receiverStarted bool
 	receiverErr     error
 	pending         map[uint32]*responseWaiter
-	subs            map[indicationKey]map[chan WatchResult[Indication]]*clientLease
+	subs            map[indicationKey]map[*indicationSubscription]struct{}
 	waiters         map[indicationKey][]*indicationWaiter
-	indications     map[indicationKey][]Indication
+	indications     map[indicationKey][]WatchResult[Indication]
 }
 
 type Option func(*config)
@@ -149,9 +149,9 @@ func Open(ctx context.Context, opts ...Option) (*Client, error) {
 func newClientState() *clientState {
 	return &clientState{
 		pending:     make(map[uint32]*responseWaiter),
-		subs:        make(map[indicationKey]map[chan WatchResult[Indication]]*clientLease),
+		subs:        make(map[indicationKey]map[*indicationSubscription]struct{}),
 		waiters:     make(map[indicationKey][]*indicationWaiter),
-		indications: make(map[indicationKey][]Indication),
+		indications: make(map[indicationKey][]WatchResult[Indication]),
 	}
 }
 

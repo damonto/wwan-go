@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/damonto/wwan-go/qcom/idl/ctl"
+	"github.com/damonto/wwan-go/qcom/idl/wds"
 	"github.com/damonto/wwan-go/qcom/tlv"
 )
 
@@ -45,13 +46,11 @@ func RequestDeadline(ctx context.Context, timeout time.Duration) (time.Time, boo
 }
 
 func (c *Client) serviceClientID(ctx context.Context, service ServiceType) (uint8, error) {
-	if err := c.mu.LockContext(ctx); err != nil {
+	unlock, err := c.lockService(ctx, service)
+	if err != nil {
 		return 0, err
 	}
-	defer c.mu.Unlock()
-	if !c.isOpenLocked() {
-		return 0, errClientClosed
-	}
+	defer unlock()
 	return c.serviceClientIDLocked(ctx, service)
 }
 
@@ -99,6 +98,10 @@ func (c *Client) transportClientIDLocked(
 		return 0, err
 	}
 	defer finish()
+	if _, ok := transport.(serviceBinder); ok {
+		c.mu.Unlock()
+		defer c.mu.Lock()
+	}
 	return transport.ClientID(requestCtx, service)
 }
 
@@ -115,13 +118,11 @@ func (c *Client) invalidateClientIDLocked(service ServiceType, cid uint8) bool {
 }
 
 func (c *Client) allocateServiceClientID(ctx context.Context, service ServiceType) (uint8, error) {
-	if err := c.mu.LockContext(ctx); err != nil {
+	unlock, err := c.lockService(ctx, service)
+	if err != nil {
 		return 0, err
 	}
-	defer c.mu.Unlock()
-	if !c.isOpenLocked() {
-		return 0, errClientClosed
-	}
+	defer unlock()
 	return c.allocateServiceClientIDLocked(ctx, service)
 }
 
@@ -129,13 +130,11 @@ func (c *Client) allocateServiceClientID(ctx context.Context, service ServiceTyp
 // session. QMUX sessions receive a dedicated CID that the session must
 // release; QRTR sessions are identified by their service socket instead.
 func (c *Client) sessionServiceClientID(ctx context.Context, service ServiceType) (uint8, bool, error) {
-	if err := c.mu.LockContext(ctx); err != nil {
+	unlock, err := c.lockService(ctx, service)
+	if err != nil {
 		return 0, false, err
 	}
-	defer c.mu.Unlock()
-	if !c.isOpenLocked() {
-		return 0, false, errClientClosed
-	}
+	defer unlock()
 	if transportManagesClientIDs(c.transport) {
 		clientID, err := c.serviceClientIDLocked(ctx, service)
 		return clientID, false, err
@@ -213,13 +212,11 @@ func (c *Client) allocateServiceClientIDLocked(ctx context.Context, service Serv
 }
 
 func (c *Client) releaseServiceClientID(ctx context.Context, service ServiceType, clientID uint8) error {
-	if err := c.mu.LockContext(ctx); err != nil {
+	unlock, err := c.lockService(ctx, service)
+	if err != nil {
 		return err
 	}
-	defer c.mu.Unlock()
-	if !c.isOpenLocked() {
-		return errClientClosed
-	}
+	defer unlock()
 	return c.releaseServiceClientIDLocked(ctx, service, clientID)
 }
 
@@ -304,13 +301,11 @@ func (c *Client) requestServiceWithTimeout(
 	tlvs tlv.TLVs,
 	timeout time.Duration,
 ) (Response, error) {
-	if err := c.mu.LockContext(ctx); err != nil {
+	unlock, err := c.lockService(ctx, service)
+	if err != nil {
 		return Response{}, err
 	}
-	defer c.mu.Unlock()
-	if !c.isOpenLocked() {
-		return Response{}, errClientClosed
-	}
+	defer unlock()
 	return c.sendRequest(ctx, service, clientID, id, tlvs, timeout)
 }
 
@@ -340,17 +335,14 @@ func (c *Client) checkRequestDispatch(ctx context.Context) error {
 	return err
 }
 
-// dispatchRequests writes every request in slice order, then settles every
-// response before releasing the client request lock. One lifecycle context
-// covers the whole batch so Close cancels and waits for all transactions.
-func (c *Client) dispatchRequests(ctx context.Context, requests []Request) ([]Response, []error, error) {
-	if err := c.mu.LockContext(ctx); err != nil {
+// dispatchWDSStarts writes the batch in order. Its WDS reservation covers all
+// responses, while unrelated services can proceed once the batch is written.
+func (c *Client) dispatchWDSStarts(ctx context.Context, requests []Request) ([]Response, []error, error) {
+	unlock, err := c.lockService(ctx, wds.Service)
+	if err != nil {
 		return nil, nil, err
 	}
-	defer c.mu.Unlock()
-	if !c.isOpenLocked() {
-		return nil, nil, errClientClosed
-	}
+	defer unlock()
 	dispatcher, err := requestDispatcherFor(c.transport)
 	if err != nil {
 		return nil, nil, err
@@ -362,17 +354,20 @@ func (c *Client) dispatchRequests(ctx context.Context, requests []Request) ([]Re
 	defer finish()
 
 	waiters := make([]responseWaiter, 0, len(requests))
+	var dispatchErr error
 	for i, request := range requests {
 		request.TransactionID = c.nextTransactionID(request.Service)
 		wait, err := dispatcher.Dispatch(requestCtx, request)
 		if err != nil {
-			responses, responseErrs := settleResponseWaiters(waiters)
-			return responses, responseErrs, fmt.Errorf("dispatch request %d: %w", i, err)
+			dispatchErr = fmt.Errorf("dispatch request %d: %w", i, err)
+			break
 		}
 		waiters = append(waiters, wait)
 	}
+	c.mu.Unlock()
+	defer c.mu.Lock()
 	responses, responseErrs := settleResponseWaiters(waiters)
-	return responses, responseErrs, nil
+	return responses, responseErrs, dispatchErr
 }
 
 func settleResponseWaiters(waiters []responseWaiter) ([]Response, []error) {
@@ -405,17 +400,43 @@ func (c *Client) sendRequest(
 
 // doRequest assumes c.mu is held and c.transport is live.
 func (c *Client) doRequest(ctx context.Context, req Request) (Response, error) {
-	return c.doRequestOn(ctx, req, c.transport.Do)
+	return c.doRequestOn(ctx, req, nil)
 }
 
-func (c *Client) doRequestOn(ctx context.Context, req Request, do func(context.Context, Request) (Response, error)) (Response, error) {
+func (c *Client) doRequestOn(ctx context.Context, req Request, socket ServiceEndpoint) (Response, error) {
 	cancelOnClose := req.Service != ctl.Service || req.MessageID != ctl.MessageGetClientID
 	requestCtx, finish, err := c.beginRequest(ctx, cancelOnClose)
 	if err != nil {
 		return Response{}, err
 	}
 	defer finish()
-	return do(requestCtx, req)
+	return c.transactLocked(requestCtx, req, socket)
+}
+
+// The service reservation pins the CID or QRTR socket across the wait. CTL
+// ownership changes and synchronous-only transports finish under mu.
+func (c *Client) transactLocked(ctx context.Context, req Request, socket ServiceEndpoint) (Response, error) {
+	if req.Service != ctl.Service {
+		if _, ok := c.transport.(serviceBinder); ok {
+			do := c.transport.Do
+			if socket != nil {
+				do = socket.Do
+			}
+			c.mu.Unlock()
+			defer c.mu.Lock()
+			return do(ctx, req)
+		}
+		if dispatcher, ok := c.transport.(requestDispatcher); ok {
+			wait, err := dispatcher.Dispatch(ctx, req)
+			if err != nil {
+				return Response{}, err
+			}
+			c.mu.Unlock()
+			defer c.mu.Lock()
+			return wait()
+		}
+	}
+	return c.transport.Do(ctx, req)
 }
 
 // sendCloseRequest is reserved for Close after it has canceled normal work and

@@ -97,7 +97,7 @@ func (c *CAT) ForceClaimEvents(ctx context.Context, config CATEventClaimConfig) 
 		if err != nil || owner == 0 {
 			continue
 		}
-		if err := c.releaseServiceClientID(ctx, service, owner); err != nil {
+		if err := c.client.releaseServiceClientID(ctx, service, owner); err != nil {
 			release()
 			return CATEventClaim{}, fmt.Errorf("claiming QMI CAT events: release owner client %d: %w", owner, err)
 		}
@@ -131,14 +131,7 @@ func (c *CAT) eventOwner(ctx context.Context, service ServiceType, ownClientID u
 }
 
 func (c *CAT) serviceStateForClient(ctx context.Context, service ServiceType, clientID uint8, timeout time.Duration) (CATServiceState, error) {
-	if err := c.client.mu.LockContext(ctx); err != nil {
-		return CATServiceState{}, err
-	}
-	defer c.client.mu.Unlock()
-	if !c.client.isOpenLocked() {
-		return CATServiceState{}, errClientClosed
-	}
-	resp, err := c.client.sendRequest(ctx, service, clientID, cat2.MessageGetServiceState, nil, timeout)
+	resp, err := c.client.requestServiceWithTimeout(ctx, service, clientID, cat2.MessageGetServiceState, nil, timeout)
 	if err != nil {
 		return CATServiceState{}, err
 	}
@@ -150,17 +143,6 @@ func (c *CAT) serviceStateForClient(ctx context.Context, service ServiceType, cl
 		return CATServiceState{}, err
 	}
 	return catServiceState(&state), nil
-}
-
-func (c *CAT) releaseServiceClientID(ctx context.Context, service ServiceType, clientID uint8) error {
-	if err := c.client.mu.LockContext(ctx); err != nil {
-		return err
-	}
-	defer c.client.mu.Unlock()
-	if !c.client.isOpenLocked() {
-		return errClientClosed
-	}
-	return c.client.releaseServiceClientIDLocked(ctx, service, clientID)
 }
 
 func (c *CAT) trySetEventReport(ctx context.Context, service ServiceType, clientID uint8, rawMask, fullMask uint32) (bool, bool, error) {

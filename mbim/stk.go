@@ -262,27 +262,19 @@ func (c *Client) ReadSTKPAC(ctx context.Context) (STKPAC, error) {
 
 // WatchSTKPAC streams STK proactive command notifications until ctx is done.
 func (c *Client) WatchSTKPAC(ctx context.Context) (<-chan STKPAC, error) {
-	results, err := c.WatchSTKPACResults(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return watchValues(ctx, results), nil
+	return watchValues(ctx, c.WatchSTKPACResults)
 }
 
 // WatchSTKPACResults streams STK proactive command notifications and reports
 // receiver or payload errors through the terminal result.
 func (c *Client) WatchSTKPACResults(ctx context.Context) (<-chan WatchResult[STKPAC], error) {
-	indications, err := c.watchIndicationResults(ctx, ServiceSTK, CIDSTKPAC, "watching MBIM STK PAC")
-	if err != nil {
-		return nil, err
-	}
-	return watchDecoded(ctx, indications, func(data []byte) (STKPAC, error) {
+	return watchDecoded(ctx, c, ServiceSTK, CIDSTKPAC, "watching MBIM STK PAC", func(data []byte) (STKPAC, error) {
 		var pac STKPAC
 		if err := pac.UnmarshalBinary(data); err != nil {
 			return STKPAC{}, err
 		}
 		return pac, nil
-	}), nil
+	})
 }
 
 func (c *Client) STKTerminalResponse(ctx context.Context, data []byte) (STKTerminalResponseInfo, error) {

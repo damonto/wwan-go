@@ -33,13 +33,11 @@ func (c *Client) stopWatchesLocked(service ServiceType) {
 }
 
 func (c *Client) watchEndpoint(ctx context.Context, service ServiceType) (*watchEndpoint, error) {
-	if err := c.mu.LockContext(ctx); err != nil {
+	unlock, err := c.lockService(ctx, service)
+	if err != nil {
 		return nil, err
 	}
-	defer c.mu.Unlock()
-	if !c.isOpenLocked() {
-		return nil, errClientClosed
-	}
+	defer unlock()
 	binding, err := c.bindLocked(ctx, service)
 	if err != nil {
 		return nil, err
@@ -54,7 +52,7 @@ func (c *Client) watchEndpoint(ctx context.Context, service ServiceType) (*watch
 		c.watches = make(map[ServiceType]*watchEndpoint)
 	}
 	ep := &watchEndpoint{client: c, serviceBinding: binding, refs: make(map[MessageID]int)}
-	ep.lifetime, ep.stop = context.WithCancel(context.Background())
+	ep.lifetime, ep.stop = context.WithCancel(c.lifetimeContext())
 	if ep.socket != nil {
 		go func() {
 			select {
@@ -70,13 +68,11 @@ func (c *Client) watchEndpoint(ctx context.Context, service ServiceType) (*watch
 
 func (ep *watchEndpoint) send(ctx context.Context, id MessageID, values tlv.TLVs) error {
 	c := ep.client
-	if err := c.mu.LockContext(ctx); err != nil {
+	unlock, err := c.lockService(ctx, ep.service)
+	if err != nil {
 		return err
 	}
-	defer c.mu.Unlock()
-	if !c.isOpenLocked() {
-		return errClientClosed
-	}
+	defer unlock()
 	if c.watches[ep.service] != ep || c.revokedLocked(ep.service, ep.cid) {
 		return ErrClientIDRevoked
 	}

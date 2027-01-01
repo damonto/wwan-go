@@ -3,11 +3,13 @@ package mbim
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -68,6 +70,185 @@ func TestClientIndicationAPIs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIndicationOverflow(t *testing.T) {
+	newClient := func() *Client {
+		client := &Client{clientState: newClientState()}
+		client.receiverStarted = true
+		return client
+	}
+	publish := func(client *Client, sequence int) {
+		client.publishIndication(Indication{
+			ServiceID: ServiceBasicConnect, CommandID: CIDRadioState,
+			InformationBuffer: []byte{byte(sequence)},
+		})
+	}
+	checkValue := func(t *testing.T, result WatchResult[Indication], sequence int) {
+		t.Helper()
+		if result.Err != nil || !bytes.Equal(result.Value.InformationBuffer, []byte{byte(sequence)}) {
+			t.Fatalf("indication %d = %+v", sequence, result)
+		}
+	}
+	subscribe := func(t *testing.T, client *Client) <-chan WatchResult[Indication] {
+		t.Helper()
+		results, err := client.WatchIndicationResults(t.Context(), ServiceBasicConnect, CIDRadioState)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return results
+	}
+	checkOverflow := func(t *testing.T, results <-chan WatchResult[Indication]) {
+		t.Helper()
+		for sequence := range maxQueuedIndications {
+			checkValue(t, <-results, sequence)
+		}
+		if result := <-results; !errors.Is(result.Err, ErrIndicationOverflow) {
+			t.Fatalf("terminal error = %v", result.Err)
+		}
+		if _, open := <-results; open {
+			t.Fatal("overflowed subscription is still open")
+		}
+	}
+	t.Run("slow subscriber", func(t *testing.T) {
+		client := newClient()
+		slow, fast := subscribe(t, client), subscribe(t, client)
+		for sequence := range maxQueuedIndications + 1 {
+			publish(client, sequence)
+			checkValue(t, <-fast, sequence)
+		}
+		checkOverflow(t, slow)
+		resumed := subscribe(t, client)
+		publish(client, 100)
+		checkValue(t, <-resumed, 100)
+		checkValue(t, <-fast, 100)
+	})
+	t.Run("queued before subscribing", func(t *testing.T) {
+		client := newClient()
+		for sequence := range maxQueuedIndications + 3 {
+			publish(client, sequence)
+		}
+		checkOverflow(t, subscribe(t, client))
+	})
+	t.Run("queued before reading", func(t *testing.T) {
+		client := newClient()
+		for sequence := range maxQueuedIndications + 3 {
+			publish(client, sequence)
+		}
+		for sequence := range maxQueuedIndications {
+			value, err := client.NextIndication(t.Context(), ServiceBasicConnect, CIDRadioState)
+			checkValue(t, WatchResult[Indication]{Value: value, Err: err}, sequence)
+		}
+		_, err := client.NextIndication(t.Context(), ServiceBasicConnect, CIDRadioState)
+		if !errors.Is(err, ErrIndicationOverflow) {
+			t.Fatalf("NextIndication() = %v", err)
+		}
+		publish(client, 100)
+		value, err := client.NextIndication(t.Context(), ServiceBasicConnect, CIDRadioState)
+		checkValue(t, WatchResult[Indication]{Value: value, Err: err}, 100)
+	})
+}
+
+func TestCanceledIndicationReadPreservesQueue(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		watch bool
+	}{{name: "next"}, {name: "subscribe", watch: true}} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := &Client{clientState: newClientState()}
+			client.receiverStarted = true
+			client.publishIndication(Indication{
+				ServiceID: ServiceBasicConnect, CommandID: CIDRadioState, InformationBuffer: []byte{42},
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			var err error
+			if tt.watch {
+				_, err = client.WatchIndicationResults(ctx, ServiceBasicConnect, CIDRadioState)
+			} else {
+				_, err = client.NextIndication(ctx, ServiceBasicConnect, CIDRadioState)
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("canceled read = %v, want context.Canceled", err)
+			}
+			value, err := client.NextIndication(t.Context(), ServiceBasicConnect, CIDRadioState)
+			if err != nil || !bytes.Equal(value.InformationBuffer, []byte{42}) {
+				t.Fatalf("queued indication = %+v, %v", value, err)
+			}
+		})
+	}
+}
+
+func TestDecodedIndicationOverflow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &Client{clientState: newClientState()}
+		client.receiverStarted = true
+		results, err := client.WatchTransmissionStatusResults(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		values, err := client.WatchTransmissionStatus(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for sequence := range maxQueuedIndications + 1 {
+			payload := make([]byte, 12)
+			binary.LittleEndian.PutUint32(payload[8:], uint32(sequence))
+			client.publishIndication(Indication{
+				ServiceID: ServiceMSSAR, CommandID: CIDMSSARTransmissionStatus, InformationBuffer: payload,
+			})
+			synctest.Wait()
+		}
+		for sequence := range maxQueuedIndications {
+			want := uint32(sequence)
+			if result, ok := <-results; !ok || result.Err != nil || result.Value.HysteresisTimer != want {
+				t.Fatalf("result %d = %+v, open %v", sequence, result, ok)
+			}
+			if value, ok := <-values; !ok || value.HysteresisTimer != want {
+				t.Fatalf("value %d = %+v, open %v", sequence, value, ok)
+			}
+		}
+		if result := <-results; !errors.Is(result.Err, ErrIndicationOverflow) {
+			t.Fatalf("terminal error = %v, want ErrIndicationOverflow", result.Err)
+		}
+		if _, ok := <-results; ok {
+			t.Fatal("decoded result stream still open")
+		}
+		if _, ok := <-values; ok {
+			t.Fatal("value stream still open")
+		}
+	})
+}
+
+func TestCancelOneIndicationWaiter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &Client{clientState: newClientState()}
+		client.receiverStarted = true
+		read := func(ctx context.Context) <-chan WatchResult[Indication] {
+			done := make(chan WatchResult[Indication], 1)
+			go func() {
+				value, err := client.NextIndication(ctx, ServiceBasicConnect, CIDRadioState)
+				done <- WatchResult[Indication]{Value: value, Err: err}
+			}()
+			return done
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		first := read(ctx)
+		synctest.Wait()
+		second := read(t.Context())
+		synctest.Wait()
+		cancel()
+		if result := <-first; !errors.Is(result.Err, context.Canceled) {
+			t.Fatalf("first reader = %+v, want context.Canceled", result)
+		}
+		client.publishIndication(Indication{
+			ServiceID: ServiceBasicConnect, CommandID: CIDRadioState, InformationBuffer: []byte{42},
+		})
+		if result := <-second; result.Err != nil || !bytes.Equal(result.Value.InformationBuffer, []byte{42}) {
+			t.Fatalf("second reader = %+v", result)
+		}
+	})
 }
 
 func TestClientNextIndicationFiltersAndQueues(t *testing.T) {

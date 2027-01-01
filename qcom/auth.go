@@ -157,17 +157,15 @@ func callEAP[R tlvUnmarshaler](ctx context.Context, s *EAPSession, cmd Command[R
 	// Check after acquiring the client lock so Close cannot recycle the CID
 	// while a previously queued command is waiting for its turn.
 	c := s.client
-	if err := c.mu.LockContext(ctx); err != nil {
+	unlock, err := c.lockService(ctx, req.Service)
+	if err != nil {
 		return zero, err
 	}
-	defer c.mu.Unlock()
+	defer unlock()
 	select {
 	case <-s.done:
 		return zero, io.ErrClosedPipe
 	default:
-	}
-	if !c.isOpenLocked() {
-		return zero, errClientClosed
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

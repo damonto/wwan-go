@@ -52,7 +52,7 @@ func (c *Client) WatchUIMHTTP(ctx context.Context, maxBody int, handle func(cont
 		c.uimHTTPMu.Unlock()
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := subscriptionContext(ctx, c.lifetimeContext())
 	input, err := tr.Indications(ctx, uimhttp.Service, cid, uimhttp.MessageTransaction)
 	if err != nil {
 		cancel()
@@ -61,14 +61,6 @@ func (c *Client) WatchUIMHTTP(ctx context.Context, maxBody int, handle func(cont
 	}
 
 	done := make(chan error, 1)
-	go func() {
-		// Also interrupt a handler waiting on external I/O during Client.Close.
-		select {
-		case <-c.closingSignal():
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
 	go func() {
 		err := c.serveUIMHTTP(ctx, cid, input, maxBody, handle)
 		cancel()

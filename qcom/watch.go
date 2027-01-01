@@ -29,7 +29,7 @@ func watchMapped[T, U any, P eventPointer[T]](ctx context.Context, c *Client, re
 	go func() {
 		defer close(out)
 		defer streams.release()
-		closing := c.closingSignal()
+		closing := c.lifetimeContext().Done()
 		for {
 			select {
 			case <-ctx.Done():

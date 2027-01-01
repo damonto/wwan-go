@@ -32,7 +32,7 @@ func (m *Modem) QMIClient(ctx context.Context, slot uint8) (*qcom.Client, error)
 		return nil, fmt.Errorf("opening QMI client: modem protocol is %s", m.port.Protocol())
 	}
 	if m.access != AccessProxy && m.access != AccessDirect {
-		return nil, unresolvedAccessError("QMI")
+		return nil, unresolvedAccessError(ProtocolQMI)
 	}
 	ctx, cancel := withLifetime(ctx, m.lifetime)
 	defer cancel()
@@ -54,7 +54,7 @@ func (m *Modem) MBIMClient(ctx context.Context, slot uint8) (*mbimproto.Client, 
 		return nil, fmt.Errorf("opening MBIM client: modem protocol is %s", m.port.Protocol())
 	}
 	if m.access != AccessProxy && m.access != AccessDirect {
-		return nil, unresolvedAccessError("MBIM")
+		return nil, unresolvedAccessError(ProtocolMBIM)
 	}
 	ctx, cancel := withLifetime(ctx, m.lifetime)
 	defer cancel()
@@ -73,7 +73,7 @@ func openQMIClient(ctx context.Context, config clientOpenConfig) (*qcom.Client, 
 	case AccessDirect:
 		option = qmiproto.WithDirect(config.device)
 	default:
-		return nil, unresolvedAccessError("QMI")
+		return nil, unresolvedAccessError(ProtocolQMI)
 	}
 
 	transport, err := qmiproto.Open(ctx, option)
@@ -96,7 +96,7 @@ func openMBIMClient(ctx context.Context, config clientOpenConfig) (*mbimproto.Cl
 	case AccessDirect:
 		option = mbimproto.WithDirect(config.device)
 	default:
-		return nil, unresolvedAccessError("MBIM")
+		return nil, unresolvedAccessError(ProtocolMBIM)
 	}
 
 	client, err := mbimproto.Open(ctx, option, mbimproto.WithSlot(int(config.slot)))
@@ -106,6 +106,6 @@ func openMBIMClient(ctx context.Context, config clientOpenConfig) (*mbimproto.Cl
 	return client, nil
 }
 
-func unresolvedAccessError(protocol string) error {
+func unresolvedAccessError(protocol Protocol) error {
 	return fmt.Errorf("opening %s client: modem access method is unresolved", protocol)
 }

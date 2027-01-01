@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 
 	mbimproto "github.com/damonto/wwan-go/mbim"
@@ -13,16 +14,14 @@ type Backend struct {
 	client *mbimproto.Client
 	device string
 
-	sessionCtx               context.Context
-	cancelSessions           context.CancelFunc
-	allocationGate           chan struct{}
-	sessionMu                sync.Mutex
-	slots                    map[uint32]sessionSlot
-	internetSessionsPrepared bool
-	imsSessions              map[uint32]*IMSPDNSession
-	sessionOpenWG            sync.WaitGroup
-	closeOnce                sync.Once
-	closeErr                 error
+	sessionCtx     context.Context
+	cancelSessions context.CancelFunc
+	allocation     *deviceSessions
+	sessionMu      sync.Mutex
+	sessions       map[uint32]io.Closer
+	sessionOpenWG  sync.WaitGroup
+	closeOnce      sync.Once
+	closeErr       error
 
 	notificationMu      sync.Mutex
 	notificationEntries []mbimproto.DeviceServiceSubscribeEntry
@@ -38,22 +37,28 @@ func New(client *mbimproto.Client, device string) *Backend {
 		device:         device,
 		sessionCtx:     ctx,
 		cancelSessions: cancel,
-		allocationGate: make(chan struct{}, 1),
+		allocation:     sessionsForDevice(device),
+		sessions:       make(map[uint32]io.Closer),
 	}
 }
 
 func (b *Backend) Close() error {
 	b.closeOnce.Do(func() {
-		b.cancelSessions()
 		b.sessionMu.Lock()
-		sessions := b.imsSessions
-		b.imsSessions = nil
+		b.cancelSessions()
 		b.sessionMu.Unlock()
 		b.sessionOpenWG.Wait()
+		b.sessionMu.Lock()
+		sessions := b.sessions
+		b.sessions = nil
+		b.sessionMu.Unlock()
 		for _, session := range sessions {
 			b.closeErr = errors.Join(b.closeErr, session.Close())
 		}
-		b.closeErr = errors.Join(b.closeErr, b.client.Close())
+		if b.client != nil {
+			b.closeErr = errors.Join(b.closeErr, b.client.Close())
+		}
+		b.allocation.detach()
 	})
 	return b.closeErr
 }

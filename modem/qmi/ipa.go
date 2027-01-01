@@ -1,11 +1,13 @@
 package qmi
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -117,12 +119,12 @@ func (b *Backend) configureIPAWDA(ctx context.Context, endpoint wds.DataEpIDType
 			if ctx.Err() != nil {
 				return fmt.Errorf("setting IPA WDA data format: %w", ctx.Err())
 			}
-			setErr := fmt.Errorf("setting %s aggregation: %w", ipaAggregationName(protocol), err)
+			setErr := fmt.Errorf("setting %s aggregation: %w", protocol, err)
 			current, useEndpoint, err = b.readIPAWDADataFormat(ctx, endpoint, useEndpoint)
 			if err != nil {
 				return errors.Join(
 					setErr,
-					fmt.Errorf("checking IPA WDA data format after setting %s: %w", ipaAggregationName(protocol), err),
+					fmt.Errorf("checking IPA WDA data format after setting %s: %w", protocol, err),
 				)
 			}
 			if ipaWDAFormatMatches(current, protocol) {
@@ -137,14 +139,14 @@ func (b *Backend) configureIPAWDA(ctx context.Context, endpoint wds.DataEpIDType
 
 		current, useEndpoint, err = b.readIPAWDADataFormat(ctx, endpoint, useEndpoint)
 		if err != nil {
-			return fmt.Errorf("checking IPA WDA data format after setting %s: %w", ipaAggregationName(protocol), err)
+			return fmt.Errorf("checking IPA WDA data format after setting %s: %w", protocol, err)
 		}
 		if ipaWDAFormatMatches(current, protocol) {
 			return nil
 		}
 		attempts = append(attempts, fmt.Errorf(
 			"setting %s aggregation: modem reported link=%d uplink=%d downlink=%d",
-			ipaAggregationName(protocol),
+			protocol,
 			valueOrZero(current.LinkProt),
 			valueOrZero(current.UlDataAggregationProtocol),
 			valueOrZero(current.DlDataAggregationProtocol),
@@ -203,17 +205,43 @@ func ipaWDAFormatMatches(format *wda.GetDataFormatResponse, protocol wda.UlDataA
 		format.DlDataAggregationProtocol != nil && *format.DlDataAggregationProtocol == wda.DlDataAggProtocol(protocol)
 }
 
-func ipaAggregationName(protocol wda.UlDataAggProtocol) string {
-	switch protocol {
-	case wda.UlDataAggQmapV5Enabled:
-		return "QMAPv5"
-	case wda.UlDataAggQmapV4Enabled:
-		return "QMAPv4"
-	case wda.UlDataAggQmapEnabled:
-		return "QMAP"
-	default:
-		return fmt.Sprintf("aggregation %d", protocol)
+type ipaOffload string
+
+const (
+	ipaOffloadUnknown ipaOffload = ""
+	ipaMAPv4          ipaOffload = "MAPv4"
+	ipaMAPv5          ipaOffload = "MAPv5"
+)
+
+var ipaOffloadVersions = []ipaOffload{ipaMAPv4, ipaMAPv5}
+
+var errUnknownIPAOffload = errors.New("unknown IPA offload version")
+
+func (offload ipaOffload) MarshalText() ([]byte, error) {
+	if !slices.Contains(ipaOffloadVersions, offload) {
+		return nil, errUnknownIPAOffload
 	}
+	return []byte(offload), nil
+}
+
+// UnmarshalText accepts the version prefix followed by any kernel feature suffix.
+func (offload *ipaOffload) UnmarshalText(text []byte) error {
+	for _, version := range ipaOffloadVersions {
+		if bytes.HasPrefix(text, []byte(version)) {
+			*offload = version
+			return nil
+		}
+	}
+	return errUnknownIPAOffload
+}
+
+func readIPAOffload(path string) ipaOffload {
+	var offload ipaOffload
+	data, err := os.ReadFile(path)
+	if err != nil || offload.UnmarshalText(data) != nil {
+		return ipaOffloadUnknown
+	}
+	return offload
 }
 
 func ipaRMNetFlags(sysPath string) uint32 {
@@ -221,21 +249,18 @@ func ipaRMNetFlags(sysPath string) uint32 {
 	if sysPath == "" {
 		return flags
 	}
-	if value, err := os.ReadFile(filepath.Join(sysPath, "device", "feature", "rx_offload")); err == nil {
-		switch {
-		case strings.HasPrefix(string(value), "MAPv4"):
-			flags |= rmnetFlagIngressMAPChecksumV4
-		case strings.HasPrefix(string(value), "MAPv5"):
-			flags |= rmnetFlagIngressMAPChecksumV5
-		}
+	features := filepath.Join(sysPath, "device", "feature")
+	switch readIPAOffload(filepath.Join(features, "rx_offload")) {
+	case ipaMAPv4:
+		flags |= rmnetFlagIngressMAPChecksumV4
+	case ipaMAPv5:
+		flags |= rmnetFlagIngressMAPChecksumV5
 	}
-	if value, err := os.ReadFile(filepath.Join(sysPath, "device", "feature", "tx_offload")); err == nil {
-		switch {
-		case strings.HasPrefix(string(value), "MAPv4"):
-			flags |= rmnetFlagEgressMAPChecksumV4
-		case strings.HasPrefix(string(value), "MAPv5"):
-			flags |= rmnetFlagEgressMAPChecksumV5
-		}
+	switch readIPAOffload(filepath.Join(features, "tx_offload")) {
+	case ipaMAPv4:
+		flags |= rmnetFlagEgressMAPChecksumV4
+	case ipaMAPv5:
+		flags |= rmnetFlagEgressMAPChecksumV5
 	}
 	return flags
 }

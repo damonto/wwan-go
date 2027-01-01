@@ -63,7 +63,9 @@ func (t *fakeTransport) Do(_ context.Context, req Request) (Response, error) {
 	return call.resp, nil
 }
 
-func (t *fakeTransport) Dispatch(_ context.Context, req Request) (func() (Response, error), error) {
+type dispatchingFakeTransport struct{ *fakeTransport }
+
+func (t dispatchingFakeTransport) Dispatch(_ context.Context, req Request) (func() (Response, error), error) {
 	t.t.Helper()
 	t.mu.Lock()
 	if t.idx >= len(t.calls) {
@@ -1755,7 +1757,7 @@ func TestClientCloseCancelsDispatchedRequestBatch(t *testing.T) {
 			}
 			dispatchDone := make(chan dispatchResult, 1)
 			go func() {
-				_, responseErrs, err := client.dispatchRequests(context.Background(), requests)
+				_, responseErrs, err := client.dispatchWDSStarts(context.Background(), requests)
 				dispatchDone <- dispatchResult{responseErrs: responseErrs, err: err}
 			}()
 
@@ -1775,7 +1777,7 @@ func TestClientCloseCancelsDispatchedRequestBatch(t *testing.T) {
 			select {
 			case result := <-dispatchDone:
 				if result.err != nil {
-					t.Fatalf("dispatchRequests() error = %v", result.err)
+					t.Fatalf("dispatchWDSStarts() error = %v", result.err)
 				}
 				if len(result.responseErrs) != tt.requestCount {
 					t.Fatalf("response errors = %d, want %d", len(result.responseErrs), tt.requestCount)

@@ -51,18 +51,18 @@ func (r *loadReader) ListApplications(context.Context) ([]simcard.Application, e
 }
 
 func (r *loadReader) FileAttributes(_ context.Context, file simcard.FileRef) (simcard.FileAttributes, error) {
-	switch stringsUpperHex(file.Path) {
-	case "2FE2":
+	switch {
+	case bytes.Equal(file.Path, fileEFICCID):
 		return transparentFile(10), nil
-	case "6F07":
+	case bytes.Equal(file.Path, fileEFIMSI):
 		return transparentFile(9), nil
-	case "6FAD":
+	case bytes.Equal(file.Path, fileEFAD):
 		return transparentFile(4), nil
-	case "6F02":
+	case bytes.Equal(file.Path, fileEFIMPI):
 		return transparentFile(32), nil
-	case "6F04":
+	case bytes.Equal(file.Path, fileEFIMPU):
 		return linearFixedFile(32, 1), nil
-	case "6F3E", "6F42", "7F106FE5":
+	case bytes.Equal(file.Path, fileEFGID1), bytes.Equal(file.Path, fileEFSMSP), bytes.Equal(file.Path, pathEFPSISMSC):
 		return simcard.FileAttributes{}, errors.New("file not found")
 	default:
 		return simcard.FileAttributes{}, errors.New("unexpected file")
@@ -70,14 +70,15 @@ func (r *loadReader) FileAttributes(_ context.Context, file simcard.FileRef) (si
 }
 
 func (r *loadReader) ReadTransparent(_ context.Context, req simcard.TransparentRead) ([]byte, error) {
-	switch stringsUpperHex(req.File.Path) {
-	case "2FE2":
+	path := req.File.Path
+	switch {
+	case bytes.Equal(path, fileEFICCID):
 		return []byte{0x98, 0x68, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0}, nil
-	case "6F07":
+	case bytes.Equal(path, fileEFIMSI):
 		return []byte{0x08, 0x09, 0x10, 0x10, 0x10, 0x32, 0x54, 0x76, 0x98}, nil
-	case "6FAD":
+	case bytes.Equal(path, fileEFAD):
 		return []byte{0x00, 0x00, 0x00, 0x02}, nil
-	case "6F02":
+	case bytes.Equal(path, fileEFIMPI):
 		if r.impiErr != nil {
 			return nil, r.impiErr
 		}
@@ -88,7 +89,7 @@ func (r *loadReader) ReadTransparent(_ context.Context, req simcard.TransparentR
 }
 
 func (r *loadReader) ReadRecord(_ context.Context, req simcard.RecordRead) ([]byte, error) {
-	if stringsUpperHex(req.File.Path) != "6F04" {
+	if !bytes.Equal(req.File.Path, fileEFIMPU) {
 		return nil, errors.New("unexpected record read")
 	}
 	if r.impuErr != nil {

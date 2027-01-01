@@ -86,14 +86,7 @@ func (b *Backend) ConnectPort(ctx context.Context, cfg ConnectConfig, _ Port) (s
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("reading session IP configuration: %w", err), b.rollbackInternetSession(ctx, sessionID))
 	}
-	if b.sessionCtx.Err() != nil {
-		return nil, errors.Join(contract.ErrClosed, b.rollbackInternetSession(ctx, sessionID))
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, errors.Join(err, b.rollbackInternetSession(ctx, sessionID))
-	}
-	release = false
-	return &session{
+	sess := &session{
 		backend: b,
 		id:      sessionID,
 		started: time.Now(),
@@ -103,7 +96,12 @@ func (b *Backend) ConnectPort(ctx context.Context, cfg ConnectConfig, _ Port) (s
 			APN:       cfg.APN,
 			Network:   networkConfig(interfaceName, ip),
 		},
-	}, nil
+	}
+	if err := b.trackSession(ctx, sessionID, sess); err != nil {
+		return nil, errors.Join(err, b.rollbackInternetSession(ctx, sessionID))
+	}
+	release = false
+	return sess, nil
 }
 
 func (b *Backend) profile(ctx context.Context, id int32) (Profile, error) {

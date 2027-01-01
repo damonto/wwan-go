@@ -13,46 +13,46 @@ func (c *Client) SendEnvelope(ctx context.Context, envelope []byte) (EnvelopeRes
 }
 
 func (c *Client) catClient(ctx context.Context) (ServiceType, uint8, error) {
-	if err := c.mu.LockContext(ctx); err != nil {
-		return 0, 0, err
-	}
-	defer c.mu.Unlock()
-	if !c.isOpenLocked() {
-		return 0, 0, errClientClosed
-	}
-
-	if c.catService != 0 {
-		clientID, err := c.serviceClientIDLocked(ctx, c.catService)
-		return c.catService, clientID, err
-	}
-	if service, ok := boundQMIService(c.transport); ok {
-		if _, managed := c.transport.(transportClientIDProvider); !managed {
-			return 0, 0, fmt.Errorf("running QMI CAT envelope: transport is bound to service 0x%02X and cannot switch to CAT/CAT2", service)
-		}
-	}
-	if c.catService == 0 {
-		service, err := c.catServiceType(ctx)
-		if err != nil {
-			return 0, 0, err
-		}
-		c.catService = service
-	}
-
-	clientID, err := c.serviceClientIDLocked(ctx, c.catService)
+	service, err := c.cachedCATService(ctx)
 	if err != nil {
 		return 0, 0, err
 	}
-	return c.catService, clientID, nil
+	clientID, err := c.serviceClientID(ctx, service)
+	return service, clientID, err
+}
+
+func (c *Client) cachedCATService(ctx context.Context) (ServiceType, error) {
+	unlock, err := c.lockService(ctx, cat2.Service)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+
+	if c.catService != 0 {
+		return c.catService, nil
+	}
+	if service, ok := boundQMIService(c.transport); ok {
+		if _, managed := c.transport.(transportClientIDProvider); !managed {
+			return 0, fmt.Errorf("running QMI CAT envelope: transport is bound to service 0x%02X and cannot switch to CAT/CAT2", service)
+		}
+	}
+	service, err := c.catServiceType(ctx)
+	if err != nil {
+		return 0, err
+	}
+	c.catService = service
+	return service, nil
 }
 
 func (c *Client) releaseCATClient(ctx context.Context, service ServiceType, clientID uint8) error {
-	if err := c.mu.LockContext(ctx); err != nil {
-		return err
-	}
-	defer c.mu.Unlock()
-	if !c.isOpenLocked() {
+	unlock, err := c.lockService(ctx, service)
+	if errors.Is(err, errClientClosed) {
 		return nil
 	}
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if c.catService != service || c.clientIDs[service] != clientID {
 		return nil
 	}
@@ -68,11 +68,14 @@ func (c *Client) releaseCATClient(ctx context.Context, service ServiceType, clie
 
 func (c *Client) catServiceType(ctx context.Context) (ServiceType, error) {
 	if transport, ok := c.transport.(transportClientIDProvider); ok {
-		if _, err := c.transportClientIDLocked(ctx, transport, cat2.Service); err == nil {
-			return cat2.Service, nil
-		}
-		if _, err := c.transportClientIDLocked(ctx, transport, ServiceCAT); err == nil {
-			return ServiceCAT, nil
+		for _, service := range [...]ServiceType{cat2.Service, ServiceCAT} {
+			_, err := c.transportClientIDLocked(ctx, transport, service)
+			if err == nil {
+				return service, nil
+			}
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errClientClosed) {
+				return 0, err
+			}
 		}
 		return 0, errors.New("detecting QMI CAT service: CAT2/CAT service is not exposed")
 	}

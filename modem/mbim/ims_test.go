@@ -23,10 +23,13 @@ func (s *testIMSPDN) Info() mbimproto.IMSPDNInfo {
 func (s *testIMSPDN) Close() error { return s.close() }
 
 func TestInternetAndIMSShareSessionIDs(t *testing.T) {
-	for _, order := range []string{"IMS first", "Internet first"} {
-		t.Run(order, func(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		imsFirst bool
+	}{{"IMS first", true}, {"Internet first", false}} {
+		t.Run(tt.name, func(t *testing.T) {
 			ctx := t.Context()
-			backend := New(nil, "/dev/test")
+			backend := New(nil, "")
 			client := &staleSessionClient{
 				maximum: 3,
 				states: map[uint32]mbimproto.ActivationState{
@@ -46,19 +49,22 @@ func TestInternetAndIMSShareSessionIDs(t *testing.T) {
 			connectInternet := func() {
 				t.Helper()
 				requested := uint32(0)
+				if err := backend.recoverInternetSession(ctx, client, requested); err != nil {
+					t.Fatal(err)
+				}
 				id, err := backend.reserveSession(ctx, client, &requested, internetSession)
 				if err != nil || id != 0 {
 					t.Fatalf("Internet acquired (%d, %v), want (0, nil)", id, err)
 				}
 			}
-			if order == "Internet first" {
+			if !tt.imsFirst {
 				connectInternet()
 			}
 			ims, err := backend.openIMSPDN(ctx, client, openIMS, mbimproto.IMSPDNConfig{})
 			if err != nil || ims.Info().SessionID != 1 {
 				t.Fatalf("open IMS session = (%v, %v), want ID 1", ims, err)
 			}
-			if order == "IMS first" {
+			if tt.imsFirst {
 				if len(client.disconnected) != 0 {
 					t.Fatalf("IMS startup disconnected Internet sessions %v", client.disconnected)
 				}
@@ -87,7 +93,7 @@ func TestInternetAndIMSShareSessionIDs(t *testing.T) {
 
 func TestIMSReservationAfterFailedActivation(t *testing.T) {
 	ctx := t.Context()
-	backend := New(nil, "/dev/test")
+	backend := New(nil, "")
 	client := &staleSessionClient{maximum: 2, states: make(map[uint32]mbimproto.ActivationState)}
 	activationErr := errors.New("activation failed")
 	openIMS := func(_ context.Context, cfg mbimproto.IMSPDNConfig) (imsPDN, error) {
@@ -113,7 +119,7 @@ func TestIMSReservationCancellationClosesActivatedSession(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	backend := New(nil, "/dev/test")
+	backend := New(nil, "")
 	client := &staleSessionClient{maximum: 2, states: make(map[uint32]mbimproto.ActivationState)}
 	closeErr := errors.New("close failed")
 	closes := 0

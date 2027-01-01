@@ -139,8 +139,14 @@ func TestUIMInvalidChunks(t *testing.T) {
 }
 
 func TestUIMWaitingForChunks(t *testing.T) {
-	for _, name := range []string{"cancel", "close"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		closeClient bool
+	}{
+		{name: "cancel"},
+		{name: "close", closeClient: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			started := make(chan struct{})
 			tr := &uimChunkTransport{fakeTransport: fakeTransport{t: t}, want: uim.MessageSendAPDU}
 			tr.calls = []transportCall{
@@ -159,10 +165,12 @@ func TestUIMWaitingForChunks(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Fatal("no request")
 			}
-			if name == "cancel" {
+			if tc.closeClient {
+				if err := c.Close(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
 				cancel()
-			} else if err := c.Close(); err != nil {
-				t.Fatal(err)
 			}
 			select {
 			case err := <-done:

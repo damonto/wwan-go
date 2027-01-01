@@ -3,6 +3,7 @@
 package modem
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,9 +22,21 @@ const (
 	ueventSettleDelay = 50 * time.Millisecond
 )
 
+type ueventAction string
+
+const ueventRemove ueventAction = "remove"
+
+func (action ueventAction) MarshalText() ([]byte, error) {
+	return marshalKernelName(string(action))
+}
+
+func (action *ueventAction) UnmarshalText(text []byte) error {
+	return unmarshalKernelName(text, action)
+}
+
 type kernelUevent struct {
-	action    string
-	subsystem string
+	action    ueventAction
+	subsystem kernelSubsystem
 	devName   string
 	devPath   string
 }
@@ -31,7 +44,7 @@ type kernelUevent struct {
 var errNotModemUevent = errors.New("not a modem uevent")
 
 func (e kernelUevent) removesControlNode() bool {
-	return e.action == "remove" && (e.subsystem == "wwan" || e.subsystem == "usbmisc" || e.subsystem == "rpmsg")
+	return e.action == ueventRemove && (e.subsystem == subsystemWWAN || e.subsystem == subsystemUSBMisc || e.subsystem == subsystemRPMsg)
 }
 
 func (e kernelUevent) controlNodeName() string {
@@ -269,34 +282,34 @@ func readModemUevents(ctx context.Context, fd int, queue *deviceUeventQueue) {
 }
 
 func (e *kernelUevent) UnmarshalBinary(data []byte) error {
-	fields := strings.Split(string(data), "\x00")
-	var decoded kernelUevent
-	if len(fields) > 0 {
-		decoded.action, decoded.devPath, _ = strings.Cut(fields[0], "@")
-	}
-	for _, field := range fields[1:] {
-		key, value, ok := strings.Cut(field, "=")
+	header, fields, _ := bytes.Cut(data, []byte{0})
+	action, path, _ := bytes.Cut(header, []byte("@"))
+	var subsystem, name []byte
+	for field := range bytes.SplitSeq(fields, []byte{0}) {
+		key, value, ok := bytes.Cut(field, []byte("="))
 		if !ok {
 			continue
 		}
-		switch key {
+		switch string(key) {
 		case "ACTION":
-			decoded.action = value
+			action = value
 		case "SUBSYSTEM":
-			decoded.subsystem = value
+			subsystem = value
 		case "DEVNAME":
-			decoded.devName = value
+			name = value
 		case "DEVPATH":
-			decoded.devPath = value
+			path = value
 		}
 	}
-	switch decoded.subsystem {
-	case "wwan", "usbmisc", "net", "tty", "rpmsg":
-		*e = decoded
-		return nil
-	default:
+	var decoded kernelUevent
+	if err := decoded.subsystem.UnmarshalText(subsystem); err != nil {
 		return errNotModemUevent
 	}
+	decoded.action = ueventAction(action)
+	decoded.devName = string(name)
+	decoded.devPath = string(path)
+	*e = decoded
+	return nil
 }
 
 func waitUeventSettle(ctx context.Context) bool {
